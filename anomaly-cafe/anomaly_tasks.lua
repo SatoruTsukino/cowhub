@@ -2,7 +2,7 @@
 -- When a cooking minigame starts, waits a human-paced delay, sets the module's score state to
 -- the best possible result and calls the game's own _finish, so the normal callback sends a perfect
 -- CookingMinigameComplete and the UI closes itself. Re-run to restart; set getgenv().AnomalyTasksStop = true to stop.
--- Log: cowhub/anomaly_logs/tasks_<unix>.jsonl
+-- Log: anomalycafe/logs/tasks_<unix>.jsonl
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -14,10 +14,10 @@ local env = getgenv and getgenv() or _G
 if env.AnomalyTasksConn then env.AnomalyTasksConn:Disconnect() end
 env.AnomalyTasksStop = false
 
-local DIR = "cowhub/anomaly_logs"
+local DIR = "anomalycafe/logs"
 local LOG = DIR .. "/tasks_" .. os.time() .. ".jsonl"
 if makefolder then
-    for _, d in ipairs({ "cowhub", DIR }) do
+    for _, d in ipairs({ "anomalycafe", DIR }) do
         if not (isfolder and isfolder(d)) then pcall(makefolder, d) end
     end
 end

@@ -2,7 +2,7 @@
 -- Pass 1 (passive): game id, remotes, prompts/click detectors, task-ish GUI, anticheat scan of client scripts.
 -- Pass 2 (SPY = true only): logs outgoing FireServer/InvokeServer + incoming OnClientEvent for SPY_SECONDS
 --   while you complete tasks by hand. Enable only after pass 1 shows no client anticheat.
--- Output: cowhub/probes/anomaly_<unix>.txt, sources in cowhub/probes/anomaly_src/
+-- Output: anomalycafe/probes/anomaly_<unix>.txt, sources in anomalycafe/probes/src/
 
 local SPY = false
 local SPY_SECONDS = 120
@@ -13,10 +13,10 @@ local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local plr = Players.LocalPlayer
 
-local DIR, SRC = "cowhub/probes", "cowhub/probes/anomaly_src"
+local DIR, SRC = "anomalycafe/probes", "anomalycafe/probes/src"
 local canWrite = type(writefile) == "function"
 if canWrite and type(makefolder) == "function" then
-    for _, d in ipairs({ "cowhub", DIR, SRC }) do
+    for _, d in ipairs({ "anomalycafe", DIR, SRC }) do
         if not (isfolder and isfolder(d)) then pcall(makefolder, d) end
     end
 end
