@@ -1,4 +1,4 @@
--- Cow Hub [cbfd262] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
+-- Cow Hub [e1a7541] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
 -- Optimized for high framerates, zero-allocation math, memory safety, and executor stability.
 
 if not game:IsLoaded() then
@@ -129,7 +129,7 @@ do
 end
 
 local Window = Rayfield:CreateWindow({
-    Name = "Cow Hub [cbfd262]",
+    Name = "Cow Hub [e1a7541]",
     Subtitle = "by Gemini & I",
     showIconOnly = true,
     theme = "frost",
@@ -703,6 +703,8 @@ local autopilot = {
     gear = { running = false, due = nil, retryAt = 0, note = nil, home = nil,
         ARMOR = "new Mithril armor", BOAT = "new longboat", LOGS = "Bluwood logs",
         WOOD = "FjordenBluwoodLogs", -- the strongest boat: 300 health, 10 logs
+        LOGS_HIND = 7,               -- Hind Strength a Bluwood tree takes
+        boatRetryAt = 0,             -- a boat this account can't build yet mustn't cut the other farms short every two minutes
         BOAT_LOGS = 10, STOCK = 30 }, -- fewer than a boat needs: chop up to this many
     -- Farm loops start while the script is still loading; the real lock functions replace these near the end
     holder = function() return nil end, nextUp = function() return nil end,
@@ -18673,9 +18675,11 @@ function autopilot.gearDue(profile, crafting)
     end
     -- Only without a boat: building one replaces the boat you have.
     -- The game takes the boat out of the profile while it is on the water
-    if type(rafting) == "table" then
+    if type(rafting) == "table" and os.clock() >= g.boatRetryAt then
         local logs = tonumber(mats[g.WOOD]) or 0
-        if logs < g.BOAT_LOGS then return g.LOGS end
+        if logs < g.BOAT_LOGS then
+            return (tonumber(plr:GetAttribute("CowUpgrade_HindStrength")) or 0) >= g.LOGS_HIND and g.LOGS or nil
+        end
         if type(rafting.Raft) ~= "table" and os.clock() - (g.boatOutAt or -math.huge) > 10 then return g.BOAT end
     end
     return nil
@@ -18765,7 +18769,8 @@ function autopilot.chopLogs(token)
     autopilot.chopTrees(go, function(id) return id == g.WOOD and have() < g.STOCK end,
         function(id) g.status = "chopping Bluwood · have " .. have() end)
     if have() >= g.BOAT_LOGS then return true end
-    g.note = have() > before and "Bluwood: " .. have() .. " logs so far, waiting for the trees to grow back"
+    g.progress = have() > before
+    g.note = g.progress and "Bluwood: " .. have() .. " logs so far, waiting for the trees to grow back"
         or "No Bluwood logs: no tree standing, or Hind Strength is too low"
     return false
 end
@@ -18773,7 +18778,7 @@ end
 function autopilot.gearTrip(token, what)
     local g = autopilot.gear
     local savedCF, cow = getRootCFrame(root), resolveCharacter()
-    g.home = savedCF
+    g.home, g.progress = savedCF, false
     if chomp.mode == "Natural" then chomp.stopNatural() end
     fieldraid.stopWalk()
     local ok, done = pcall(what == g.ARMOR and autopilot.craftArmor or what == g.LOGS and autopilot.chopLogs or autopilot.buildBoat, token)
@@ -18788,6 +18793,7 @@ function autopilot.gearTrip(token, what)
         safeNotify({ Title = "Autopilot", Content = "Replaced: " .. what .. ".", Duration = 6 })
     else
         g.retryAt = os.clock() + 120
+        if what ~= g.ARMOR and not g.progress then g.boatRetryAt = os.clock() + 1800 end
     end
     g.running, g.due = false, nil
     autopilot.release("gear")

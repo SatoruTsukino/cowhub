@@ -148,7 +148,9 @@ print("caravan road ok")
 
 GEAR_STUB = """
 local autopilot = { gear = { running = false, retryAt = 0, ARMOR = "armor", BOAT = "boat", LOGS = "logs",
-    WOOD = "FjordenBluwoodLogs", BOAT_LOGS = 10, STOCK = 30 } }
+    WOOD = "FjordenBluwoodLogs", BOAT_LOGS = 10, STOCK = 30, LOGS_HIND = 7, boatRetryAt = 0 } }
+local hind = 10
+local plr = { GetAttribute = function(_, k) return k == "CowUpgrade_HindStrength" and hind or nil end }
 -- CraftingConfig, Dec 2026 dump
 local crafting = {
     RecipeOrder = { "SteelIngot", "GoldBarFromNuggets", "GoldBarFromOre", "MithrilIngot", "MithrilCowArmor" },
@@ -195,6 +197,9 @@ assert(due({ Pieces = { MithrilCowArmor = { Durability = 0 } } }, {}) == "armor"
 assert(due(worn, {}) == "boat", "no boat")
 g.boatOutAt = os.clock() assert(due(worn, {}) == nil, "the boat is on the water") g.boatOutAt = nil
 assert(due(worn, {}, {}) == "logs" and due(worn, boat, { FjordenBluwoodLogs = 9 }) == "logs", "too few logs for a boat: chop first")
+hind = 6 assert(due(worn, {}, {}) == nil and due(worn, boat, {}) == nil, "too weak for Bluwood: farms on") hind = 10
+g.boatRetryAt = os.clock() + 60 assert(due(worn, {}) == nil and due(worn, {}, {}) == nil, "a boat it couldn't build waits")
+assert(due({ Pieces = {} }, {}) == "armor", "broken armor doesn't wait for that") g.boatRetryAt = 0
 assert(due({ Pieces = {} }, boat, { FjordenBluwoodLogs = 10 }) == nil and g.note ~= nil, "no materials: says so and farms on")
 g.retryAt = os.clock() + 60 assert(due({ Pieces = {} }, boat) == nil, "waits after a failure")
 print("autopilot gear ok")
