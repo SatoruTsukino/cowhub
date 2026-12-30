@@ -1,4 +1,4 @@
--- Cow Hub [84a95e4] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
+-- Cow Hub [b00987c] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
 -- Optimized for high framerates, zero-allocation math, memory safety, and executor stability.
 
 if not game:IsLoaded() then
@@ -129,7 +129,7 @@ do
 end
 
 local Window = Rayfield:CreateWindow({
-    Name = "Cow Hub [84a95e4]",
+    Name = "Cow Hub [b00987c]",
     Subtitle = "by Gemini & I",
     showIconOnly = true,
     theme = "frost",
@@ -143,9 +143,9 @@ local Window = Rayfield:CreateWindow({
 })
 _G.CowHubWindow = Window
 
--- Tab bar order is creation order: make all six up front; each UI block below fills its own
+-- Tab bar order is creation order: make them all up front; each UI block below fills its own
 local tabs = {}
-for _, name in ipairs({ "Farm", "Auction", "Rafting", "Raids", "Dailies", "Settings" }) do
+for _, name in ipairs({ "Autopilot", "Farm", "Auction", "Rafting", "Raids", "Dailies", "Settings" }) do
     tabs[name] = Window:CreateTab({ Name = name, Icon = 4483362458 })
 end
 
@@ -652,6 +652,83 @@ local chomp = {
 local caravan = {
     enabled = false,
     active = false,
+    blocked = function() return "hub is still loading" end, -- the real check replaces this further down
+}
+
+-- After joining, dying or rebirthing the game needs a moment to set the cow up. Nothing may move it before that.
+function caravan.loading()
+    return plr:GetAttribute("CowClientReady") ~= true or plr:GetAttribute("CowClientWakeComplete") ~= true
+end
+
+-- Is there ground under pos on this client? Far-off places have none until they stream in, and a cow put
+-- there falls out of the world. Asks the server for the area when there is none.
+function caravan.groundAt(pos)
+    local params = RaycastParams.new()
+    params.FilterDescendantsInstances = { resolveCharacter() }
+    params.RespectCanCollide = true
+    params.IgnoreWater = true
+    if workspace:Raycast(pos + Vector3.new(0, 1, 0), Vector3.new(0, -30, 0), params) then return true end
+    if os.clock() - (caravan.streamAt or 0) > 2 then
+        caravan.streamAt = os.clock()
+        task.spawn(function() pcall(function() plr:RequestStreamAroundAsync(pos, 5) end) end)
+    end
+    return false
+end
+
+-- Autopilot (Plan 7.1). Declared early: while autopilot.active is set the barn trip owns the character
+-- and the heartbeat farms, caravan, smith and dailies stand down
+local autopilot = {
+    enabled = false, running = false, active = false,
+    savedCF = nil,           -- where the cow returns after the barn trip
+    rebirth = true, upgrades = true, aura = true, dailies = true, lanterns = true, caravans = true, smith = true,
+    filler = "Field Raid",   -- "Field Raid" | "River Rafting" | "Grazing" | "Keep Current"
+    DAILIES = "daily queue", dailiesDue = false,
+    raft = { retryAt = 0, fails = 0, done = 0, last = nil }, -- the River Rafting filler
+    SETTINGS_FILE = "AutopilotSettings.json",
+    saved = nil,             -- key -> { flag, label, value }: the user's settings, put back when Autopilot stops
+    applied = {}, startedAt = 0,
+    rebirthReady = false,
+    owner = nil,             -- which farm has the cow, see autopilot.claim
+    -- Resource goals: pick[id] = farm it, goal[id] = stop at this many in the inventory (0 = no limit)
+    -- One cycle (every node once) between two raids, and only when Mithril has respawned
+    mine = { running = false, due = false, pick = {}, goal = {}, status = "",
+        on = { ore = true, wood = true, fish = true }, -- the Mining / Wood / Fishing toggles
+        raided = true,       -- a raid was run since the last cycle
+        mithrilAt = -math.huge, -- when Mithril is back
+        RESPAWN = 425,       -- CavernConfig MithrilOre.RespawnSeconds 420
+        RECHECK = 150,       -- nothing there: look again after this long
+        LIMIT = 900,         -- one cycle never takes longer than this
+        cut = nil, spent = 0 }, -- a cycle cut short by a caravan or a shift: the stage it was in, seconds used so far
+    -- Replaces broken Mithril armor (before anything else) and a lost boat
+    gear = { running = false, due = nil, retryAt = 0, note = nil, home = nil,
+        ARMOR = "new Mithril armor", BOAT = "new longboat", LOGS = "Bluwood logs",
+        WOOD = "FjordenBluwoodLogs", -- the strongest boat: 300 health, 10 logs
+        BOAT_LOGS = 10, STOCK = 30 }, -- fewer than a boat needs: chop up to this many
+    -- Farm loops start while the script is still loading; the real lock functions replace these near the end
+    holder = function() return nil end, nextUp = function() return nil end,
+    claim = function() return true end, release = function() end,
+    stopAt = 0,
+    targetHours = 3,         -- a rebirth that takes longer than this is worth Spirit Lanterns
+    status = "Idle", statusCard = nil,
+    done = 0, fails = 0, MAX_FAILS = 3,
+    rebirthRetryAt = 0, upgradeRetryAt = 0, auraRetryAt = 0,
+    lanternsBroken = false,
+    RAID_MINUTES = 10,       -- raid length when the raid tab sets no limit
+    SMITH_MARGIN = 90,       -- leave a raid this long before the Blacksmith stops taking the shift
+    WAIT_SAMPLE = 1800,      -- seconds of income before a rebirth may be called too far off (several raids and what comes between)
+    lanternWait = false,     -- it is: the other farms go before the raids until more Spirit Lanterns turn up
+    RAFTS = "river rafting", raftFirst = false,
+    RATE_SAMPLE = 300,       -- seconds of income before the hourly rate is trusted (about four raids)
+    rate = { gained = 0, seconds = 0, perHour = nil, lastHeld = nil, lastAt = nil },
+    UPGRADE_BURST = 25,      -- purchases sent at once; the server takes 30 per second
+    -- Spending order: grazing income first. All five maxed doubles the rebirth Calorie bonus
+    AURAS = {
+        { id = "LuckyClover", branch = "Jackpot" },
+        { id = "Springhoof", branch = "SpringRich" },
+        { id = "BrilliantLeadership", branch = "TrailGuide" },
+        { id = "Scarecrow", branch = "EscapeArtist" },
+        { id = "Trailblazer", branch = "Adventurous" },
+    },
 }
 
 -- North River Field Raid + blacksmith anvil shift. Declared early: mob aura, isMobAlive, the background
@@ -659,7 +736,6 @@ local caravan = {
 -- every raid bite uses the grass wire ChompRequest(NodeId, nil, serial). Remote: FieldRaidRequest.
 local fieldraid = {
     auto = false,           -- Auto Field Raid (farm the run, bank, restart)
-    autoStart = true,       -- start the next solo raid from the camp sign-up
     suppliesOn = false,     -- use the one packed supply per run (FieldRaidRequest "UseSupply")
     -- FieldRaidLoadout.SupplyOrder; luck pots map to their duration (Greed 2x 180 s, Luck 1.5x 300 s)
     SUPPLY_ORDER = { "PotOfGreed", "PotOfLuck", "WindCharge", "HeartCanister", "ThermiteCharge", "SpareCladding" },
@@ -667,7 +743,6 @@ local fieldraid = {
     LUCK_LEVEL = 8,         -- fire a luck pot on reaching this field: covers the F9 tier-3 chest and the meadow gold chest
     charges = nil,          -- State.Loadout.Charges (1 = unused); only the packed supply is listed
     supplyRun = nil, supplyTries = 0, supplyAt = 0, luckUntil = nil,
-    lootChests = true,      -- detour to and open every owned harvest chest
     CHEST_LANE_X = -451.95, -- plot chests sit at this X relative to the Planting center (arena dump 2026-11-18: F1/F3/F5)
     killOgre = false,       -- hunt the Field Ogre in field 10
     OGRE_GIVEUP = 45,       -- seconds without an Ogre HP change before giving up the chase
@@ -676,7 +751,7 @@ local fieldraid = {
     lastCampTp = 0,
     maxLevel = 10,          -- don't walk deeper than this field
     maxMinutes = 0,         -- max run time in minutes before heading to the River ferry (0 = off)
-    pushDeeper = true,      -- deeper fields grow richer wheat: keep walking in, bite only what is in reach
+    START_WAIT = 8,         -- seconds a sent raid start may take to put the cow in the raid
     focus = "Grazing",      -- "Grazing": farm the max field forever | "Loot Runs": every chest to the last plot, bank, restart
                             -- | "XP Focus": field_raid_xp.lua Rush & Reset (blitz to F10, best XP/s targets, marginal exit)
     chestLevels = {},       -- field levels whose chest this run opened
@@ -695,16 +770,13 @@ local fieldraid = {
     -- GateExit ("Bank and leave") relative to the arena's FieldSoil (geometry dump FR987d2b...)
     MOB_RANGE = 9,          -- bite reach toward raid mobs (client TargetDistance 9)
     chestUntil = 0, sprinting = nil, sprintAt = 0,
-    fastChest = true,       -- close the chest reveal (it anchors the cow) once hearts are full; it heals while open
     BACK_SLACK = 2,         -- forward-only: never aim more than this many studs back (+Z) of the cow
     chestToken = nil, chestOpenedAt = 0, chestClosed = false,
-    dodge = true,           -- step out of telegraphed raid attacks (webs, lunges, stones, sigils)
-    blink = true,           -- windups land 0.4-0.7 s after the warning: blink a few studs out instead of walking
     dodgeAssist = false,    -- blink-dodge also while playing by hand (Auto Field Raid off)
     lastBlink = 0,
     hazards = {}, dodgeUntil = 0, stuckPos = nil, stuckAt = 0, nudgeUntil = 0, nudgeDir = 1,
     smith = {
-        enabled = false, teleport = false, status = "Idle", statusCard = nil,
+        enabled = false, status = "Idle", statusCard = nil,
         state = nil, cycle = nil, score = nil, statusAt = 0, lastAsk = 0, lastStart = 0, lastClaim = 0,
         jobId = nil, returnCF = nil, token = nil, running = false,
         ANVIL_POS = Vector3.new(-315.82, 703.5, -227.96), -- AnvilCollider (BlacksmithSite.Anvil), streams out when far
@@ -848,6 +920,7 @@ function cosmetics.getProfile()
         return rawget(t, "Remotes") ~= nil and type(s) == "table" and storeProfile(s) ~= nil
     end)
     if not owner then return nil end
+    cosmetics.controller = owner -- UIController
     cosmetics.profileStore = rawget(owner, "Store")
     return storeProfile(cosmetics.profileStore)
 end
@@ -1098,9 +1171,6 @@ manatite = {
     delay = 0.1,
     heightOffset = 2.5,
     order = "Nearest Available", -- "Nearest Available", "Alphabetical (A-Z)", "Largest Crystal Yield"
-    anchor = false,
-    returnOnDisable = false,
-    preCFrame = nil,
     model = nil,
     target = nil,
     payload = nil,
@@ -1145,9 +1215,6 @@ mithril = {
     delay = 0.1,
     heightOffset = 2.5,
     order = "Nearest Available", -- "Nearest Available", "Alphabetical (A-Z)"
-    anchor = false,
-    returnOnDisable = false,
-    preCFrame = nil,
     model = nil,
     orePart = nil,
     payload = nil,
@@ -1223,6 +1290,8 @@ do
 
         return true
     end
+
+    hub.guiVisible = isGuiObjectTrulyVisible
 
     function isRewardDismissButton(desc)
         if not desc or not desc:IsA("GuiButton") then return false end
@@ -1323,9 +1392,6 @@ local chestESP = {
 -- Mob Attack Dodge Variables (Run Away & Surface Retreat)
 
 -- Aerial Retreat Variables (Low-Health Emergency Retreat)
-
--- Spammer Variables
-local spamThreads = {E = 0, Q = 0}
 
 -- Scanner & File System Variables
 local httpRequest = (request or http_request or (http and http.request) or (syn and syn.request))
@@ -1526,7 +1592,10 @@ function afkRelog.saveState()
 
     if not root or not char then return false end
     -- Mid caravan raid: save where the raid started, not the convoy
-    local raidCF = caravan.active and caravan.savedCF or nil
+    -- Mid barn trip: the farm spot. In a field raid: the camp, as the arena doesn't exist after a rejoin
+    local inRaid = plr:GetAttribute("CowFieldRaidId") or plr:GetAttribute("CowFieldRaidRewardRoom")
+    local raidCF = (caravan.active and caravan.savedCF) or (autopilot.active and autopilot.savedCF)
+        or (inRaid and CFrame.new(fieldraid.CAMP_POS + Vector3.new(0, 4, 0))) or nil
     local pos = raidCF and raidCF.Position or getRootPos(root)
     if not pos then return false end
     local rootCF = raidCF or getRootCFrame(root)
@@ -1780,12 +1849,10 @@ function afkRelog.checkAndResumeState()
         end
         if data.Manatite and data.Manatite.Auto and manatite then
             manatite.auto = true
-            manatite.preCFrame = root and root.CFrame
             pcall(function() _G.CowHubOre.enable("Manatite") end)
         end
         if data.Mithril and data.Mithril.Auto and mithril then
             mithril.auto = true
-            mithril.preCFrame = root and root.CFrame
             pcall(function() _G.CowHubOre.enable("Mithril") end)
         end
         if data.TownAuction then
@@ -1852,7 +1919,9 @@ function afkRelog.startTimer()
             if afkRelog.enabled and not afkRelog.isRejoining then
                 local now = os.time()
                 local remaining = afkRelog.targetRejoinTime - now
-                if remaining <= 0 then
+                -- Autopilot: rejoin between two farms, not in the middle of one (but at most 30 min late)
+                local busy = autopilot.enabled and remaining > -1800 and autopilot.holder() ~= nil
+                if remaining <= 0 and not busy then
                     afkRelog.triggerRejoin()
                     break
                 end
@@ -3379,6 +3448,7 @@ do
 
         char:PivotTo(targetCFrame)
         root.CFrame = targetCFrame
+        hub.ground.heldAt = os.clock()
         stopCharacterVelocity()
 
         for _, part in ipairs(charBaseParts) do
@@ -3388,10 +3458,6 @@ do
 
         if humanoid then
             humanoid:Move(Vector3.zero, false)
-        end
-
-        if oreState.anchor then
-            pcall(function() root.Anchored = true end)
         end
     end
 
@@ -4894,28 +4960,6 @@ function mithril.updateESP()
     end
 end
 
-local function HandleSpam(keyName, state, delayTime)
-    spamThreads[keyName] = spamThreads[keyName] + 1
-    local currentThread = spamThreads[keyName]
-    delayTime = delayTime or 0.05
-
-    if state then
-        task.spawn(function()
-            local keyCode = Enum.KeyCode[keyName]
-            while spamThreads[keyName] == currentThread do
-                pcall(function()
-                    VirtualInput:SendKeyEvent(true, keyCode, false, game)
-                end)
-                task.wait(delayTime)
-                pcall(function()
-                    VirtualInput:SendKeyEvent(false, keyCode, false, game)
-                end)
-                task.wait(delayTime)
-            end
-        end)
-    end
-end
-
 local function formatNumber(n)
     if not n then return "N/A" end
     local formatted = tostring(n)
@@ -5500,9 +5544,6 @@ function dodge.process(now, rootPos)
                                 part.AssemblyLinearVelocity = Vector3.zero
                                 part.AssemblyAngularVelocity = Vector3.zero
                             end
-                            if ((manatite and manatite.auto and manatite.anchor) or (mithril and mithril.auto and mithril.anchor)) and not dodge.hasNearbyThreat then
-                                pcall(function() root.Anchored = true end)
-                            end
                         end
                     end
                 end
@@ -5584,9 +5625,6 @@ function dodge.cleanup()
             for _, part in ipairs(charBaseParts) do
                 part.AssemblyLinearVelocity = Vector3.zero
                 part.AssemblyAngularVelocity = Vector3.zero
-            end
-            if ((manatite and manatite.auto and manatite.anchor) or (mithril and mithril.auto and mithril.anchor)) then
-                pcall(function() root.Anchored = true end)
             end
         end
     end
@@ -6375,7 +6413,7 @@ end
 -- Arrows, stones and boulders aim at the cow's forecast when released and then fly too fast to react to:
 -- blink 5-10 studs perpendicular to the shooter right before release, alternating sides
 function fieldraid.jink(shooterPos)
-    if not fieldraid.dodge or not fieldraid.blink or not (fieldraid.auto or fieldraid.dodgeAssist) then return end
+    if not (fieldraid.auto or fieldraid.dodgeAssist) then return end
     if not root or not root.Parent or root.Anchored or not fieldraid.inRaid() then return end
     local pos = root.Position
     local toCow = Vector3.new(pos.X - shooterPos.X, 0, pos.Z - shooterPos.Z)
@@ -6403,7 +6441,7 @@ end
 
 -- Instant step out of a telegraph that would land on the cow within ~1.2 s (walking is too slow)
 function fieldraid.blinkDodge()
-    if not fieldraid.dodge or not fieldraid.blink or not (fieldraid.auto or fieldraid.dodgeAssist) then return end
+    if not (fieldraid.auto or fieldraid.dodgeAssist) then return end
     if not root or not root.Parent or root.Anchored or not fieldraid.inRaid() then return end
     local now = os.clock()
     if now - fieldraid.lastBlink < 0.18 then return end
@@ -6484,7 +6522,7 @@ end
 -- Nearest safe spot on rings around the cow; prefers spots away from the casters. Returns nil if none needed.
 function fieldraid.dodgeStep(now, rootPos)
     local list = fieldraid.hazards
-    if #list == 0 or not fieldraid.dodge then return false end
+    if #list == 0 then return false end
     fieldraid.blinkDodge()
     local serverNow = workspace:GetServerTimeNow()
     for i = #list, 1, -1 do
@@ -6601,6 +6639,13 @@ end
 function fieldraid.quickLeave()
     local run = fieldraid.runId()
     if run then fieldraid.fire("QuickLeave", run) end
+end
+
+function fieldraid.leaveNow()
+    local now = os.clock()
+    if now - (fieldraid.lastQuickLeave or 0) < 3 then return end
+    fieldraid.lastQuickLeave = now
+    fieldraid.quickLeave()
 end
 
 -- Opening a chest: bites (auto-chomp, mob aura, raid farm) would turn the cow off the prompt and keep it grazing
@@ -6827,7 +6872,6 @@ end
 local CHEST_RANGE, CHEST_BACK, CHEST_BACK_TRIED = 600, 25, 150
 local CHEST_REFIRE, CHEST_FAST, CHEST_MAX = 1.2, 5, 8
 function fieldraid.tryChest(now, rootPos)
-    if not fieldraid.lootChests then return false end
     local best, bestPos, bestD = nil, nil, CHEST_RANGE
     for _, prompt in ipairs(fieldraid.chestPrompts) do
         local owner = prompt:GetAttribute("RaidChestOwner")
@@ -6875,7 +6919,7 @@ end
 -- Plot chests line up on one lane (CHEST_LANE_X from the Planting center): X to steer for while chest
 -- plots remain ahead (fields 1-9), so they stream in and land in reach. nil = no lane.
 function fieldraid.chestLaneX()
-    if not fieldraid.lootChests or fieldraid.level > fieldraid.LAST_CHEST_LEVEL then return nil end
+    if fieldraid.level > fieldraid.LAST_CHEST_LEVEL then return nil end
     local planting = fieldraid.planting or PLANTING_FALLBACK
     if type(planting) ~= "table" or typeof(planting.Frame) ~= "CFrame" then return nil end
     return planting.Frame.Position.X + fieldraid.CHEST_LANE_X
@@ -6931,7 +6975,7 @@ end
 -- (CowWorld.Dynamic, RaidChestOwner = us), then "Return to town" (Meadow gate HomePrompt)
 function fieldraid.meadow(now, rootPos)
     if fieldraid.chestBusy then
-        if fieldraid.fastChest and fieldraid.chestToken and not fieldraid.chestClosed and now - fieldraid.chestOpenedAt > 0.6 then
+        if fieldraid.chestToken and not fieldraid.chestClosed and now - fieldraid.chestOpenedAt > 0.6 then
             fieldraid.chestClosed = true
             fieldraid.fire("CloseChest", fieldraid.chestToken)
         end
@@ -7013,13 +7057,26 @@ function fieldraid.gatherSpot()
 end
 
 function fieldraid.startRun(now, rootPos)
-    if not fieldraid.autoStart then
-        fieldraid.setStatus("Waiting (auto start off)")
-        return
-    end
     if now - fieldraid.returnedAt < 6 then
+        -- The harvest meadow can open a moment after the run ends: hold on until it can't any more
+        if now - fieldraid.returnedAt > 2 then autopilot.release("raid") end
         fieldraid.setStatus("Back at camp")
         return
+    end
+    if autopilot.enabled then
+        -- A start that was already sent can still land: keep the claim until the server has answered
+        local pending = now - fieldraid.lastStartTry < fieldraid.START_WAIT
+        local nextUp = not pending and autopilot.nextUp()
+        if nextUp then
+            fieldraid.stopWalk()
+            autopilot.release("raid")
+            fieldraid.setStatus("Waiting: " .. nextUp .. " goes first")
+            return
+        end
+        if not autopilot.claim("raid") then
+            fieldraid.setStatus("Waiting: " .. tostring(autopilot.holder()) .. " has the cow")
+            return
+        end
     end
     local cowWorld = workspace:FindFirstChild("CowWorld")
     local geometry = cowWorld and cowWorld:FindFirstChild("Geometry")
@@ -7059,7 +7116,7 @@ function fieldraid.startRun(now, rootPos)
     local prompt = signup:FindFirstChildWhichIsA("ProximityPrompt", true)
     if prompt then fieldraid.firePrompt(prompt) end
     task.delay(0.8, function()
-        if fieldraid.auto and not fieldraid.inRaid() then fieldraid.fire("Solo", 1) end
+        if fieldraid.auto and not fieldraid.inRaid() and autopilot.claim("raid") then fieldraid.fire("Solo", 1) end
     end)
     fieldraid.setStatus("Starting solo raid (try " .. fieldraid.startTries .. ")")
 end
@@ -7081,6 +7138,7 @@ function fieldraid.campTeleport(now)
     if fieldraid.inRaid() or plr:GetAttribute("CowFieldRaidRewardRoom") or not root or not root.Parent then return false end
     local t = os.clock()
     if now and t - fieldraid.lastCampTp < 5 then return false end
+    if caravan.blocked() or not caravan.groundAt(fieldraid.gatherSpot() or fieldraid.CAMP_POS) then return false end
     fieldraid.lastCampTp = t
     fieldraid.stopWalk()
     setRootCFrame(CFrame.new((fieldraid.gatherSpot() or fieldraid.CAMP_POS) + Vector3.new(0, 4, 0)))
@@ -7352,6 +7410,12 @@ function fieldraid.tick(now, rootPos)
             fieldraid.meadow(now, rootPos)
             return
         end
+        local blocked = caravan.blocked()
+        if blocked then
+            fieldraid.stopWalk()
+            fieldraid.setStatus("Waiting: " .. blocked)
+            return
+        end
         fieldraid.startRun(now, rootPos)
         return
     end
@@ -7364,6 +7428,7 @@ function fieldraid.tick(now, rootPos)
         table.clear(fieldraid.chestLevels)
         fieldraid.xpReset(now)
     end
+    autopilot.claim("raid") -- also after a reload mid-raid
     fieldraid.useSupplies(run, now)
     if not fieldraid.planting and now - (fieldraid.lastSnapshotAsk or 0) > 10 then
         -- Reloaded mid-run: ask for the run snapshot (the game does this on join) to learn the Planting
@@ -7377,14 +7442,14 @@ function fieldraid.tick(now, rootPos)
     end
     fieldraid.scan(now)
     fieldraid.prompts(now)
-    local deeper = fieldraid.pushDeeper and fieldraid.level < maxField
+    local deeper = fieldraid.level < maxField
     -- Chest reveal: the server anchors the cow but it takes no damage (Hurt "chest_opening") and hearts
     -- refill. Stay in it until hearts are full, then close it and press on.
     if fieldraid.chestBusy then
         local hearts = tonumber(plr:GetAttribute("Hearts")) or 0
         local maxHearts = tonumber(plr:GetAttribute("MaxHealth")) or 0
         local left = math.max(0, math.floor(fieldraid.chestUntil - now))
-        if fieldraid.fastChest and fieldraid.chestToken and not fieldraid.chestClosed
+        if fieldraid.chestToken and not fieldraid.chestClosed
             and now - fieldraid.chestOpenedAt > 0.6 and hearts >= maxHearts then
             fieldraid.chestClosed = true
             fieldraid.fire("CloseChest", fieldraid.chestToken)
@@ -7646,36 +7711,47 @@ function fieldraid.smithAnvilPos()
     return anvil and anvil.Position or fieldraid.smith.ANVIL_POS
 end
 
--- Within `range` of pos? Teleports there only when opted in; never walks the cow
-function fieldraid.smithReach(pos, range, label)
+-- Within `range` of pos? If not, teleports there; never walks the cow
+function fieldraid.smithReach(pos, range)
     local s = fieldraid.smith
     if not root or not pos then return false end
     local d = (pos - root.Position).Magnitude
     if d <= range then return true end
-    if s.teleport then
-        -- One hop per 4 s: the smith walks forge <-> anvil, chasing him every tick pins the cow in place
-        local t = os.clock()
-        if t - (s.lastTp or 0) < 4 then return false end
-        s.lastTp = t
-        if not s.returnCF then s.returnCF, s.progressAt = root.CFrame, t end
-        local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
-        local dir = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(0, 0, 1)
-        local stand = pos + dir * math.max(2.5, range - 3) + Vector3.new(0, 3, 0)
-        setRootCFrame(CFrame.lookAt(stand, Vector3.new(pos.X, stand.Y, pos.Z)))
-        return false
-    end
-    -- Never walks the cow: without teleport it waits until the player stands in range
-    fieldraid.smithStatus(string.format("Stand by the %s (%d studs) or enable teleport", label, math.floor(d)))
+    -- One hop per 4 s: the smith walks forge <-> anvil, chasing him every tick pins the cow in place
+    local t = os.clock()
+    if t - (s.lastTp or 0) < 4 or caravan.blocked() or not caravan.groundAt(pos) then return false end
+    s.lastTp = t
+    if not s.returnCF then s.returnCF, s.progressAt = root.CFrame, t end
+    local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
+    local dir = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(0, 0, 1)
+    local stand = pos + dir * math.max(2.5, range - 3) + Vector3.new(0, 3, 0)
+    setRootCFrame(CFrame.lookAt(stand, Vector3.new(pos.X, stand.Y, pos.Z)))
     return false
 end
 
 function fieldraid.smithReturn()
     local s = fieldraid.smith
     if s.returnCF then
-        local cf = s.returnCF
+        caravan.land(s.returnCF)
         s.returnCF = nil
-        setRootCFrame(cf)
     end
+    autopilot.release("smith")
+end
+
+-- Is there a Blacksmith shift left to do this Day? Also returns the seconds left to take it or turn it in.
+-- He only hires during Day; a shift already taken can be finished until one minute into Night.
+function fieldraid.smithDue()
+    local s = fieldraid.smith
+    if not s.enabled then return false end
+    local rules, cycleMod = fieldraid.smithRules()
+    if not rules then return false end
+    local sample = cycleMod.Sample()
+    if s.doneCycle == sample.CycleIndex or not rules.Open(sample) then return false end
+    if sample.Phase == "Day" then return true, cycleMod.DaySeconds * (1 - sample.PhaseProgress) end
+    local atAnvil = plr:GetAttribute("SmithJobAtAnvil")
+    if atAnvil ~= "Active" and atAnvil ~= "Ready" then return false end
+    if sample.Phase == "Twilight" then return true, cycleMod.TwilightSeconds * (1 - sample.PhaseProgress) + 60 end
+    return true, 60 - cycleMod.NightSeconds * sample.PhaseProgress
 end
 
 function fieldraid.smithTick()
@@ -7685,22 +7761,49 @@ function fieldraid.smithTick()
         fieldraid.smithStatus("SmithingRules not loaded")
         return
     end
-    if fieldraid.inRaid() or caravan.active or farm.botCheckActive then
-        fieldraid.smithStatus("Paused (raid/caravan/bot check)")
+    if fieldraid.inRaid() or caravan.active or autopilot.active or farm.botCheckActive then
+        fieldraid.smithStatus("Paused (raid/caravan/rebirth/bot check)")
+        return
+    end
+    local blocked = caravan.blocked()
+    if blocked then
+        fieldraid.smithStatus("Waiting: " .. blocked)
+        return
+    end
+    if rafting.onTeam() then -- a raft left without its crew sinks
+        fieldraid.smithStatus("Waiting: the raft is out")
         return
     end
     local sample = cycleMod.Sample()
     local now = os.clock()
     if not rules.Open(sample) then
-        if s.returnCF then fieldraid.smithReturn() end
+        fieldraid.smithReturn()
         fieldraid.smithStatus("Closed until Day (" .. tostring(sample.Phase) .. ")")
         return
     end
     local cycle = sample.CycleIndex
     if s.doneCycle == cycle then
-        if s.returnCF then fieldraid.smithReturn() end
+        fieldraid.smithReturn()
         fieldraid.smithStatus("Paid for this Day | last score " .. tostring(s.score))
         return
+    end
+    if autopilot.enabled then
+        if autopilot.holder() ~= "smith" then
+            if not fieldraid.smithDue() then
+                fieldraid.smithStatus("He only hires during Day")
+                return
+            end
+            if autopilot.gear.due or (caravan.enabled and caravan.live) or not autopilot.claim("smith") then
+                fieldraid.smithStatus("Waiting: " .. tostring(autopilot.holder() or autopilot.gear.due or "caravan") .. " goes first")
+                return
+            end
+            s.claimedAt = now
+        elseif now - (s.claimedAt or now) > 180 then
+            -- A shift that hangs may not hold the cow for the whole Day
+            s.doneCycle = cycle
+            fieldraid.smithReturn()
+            return
+        end
     end
     -- Walk-by dialogue: the blacksmith answers within ~16 studs of his head (Status / Accept / Claim) and
     -- hammering needs the anvil (8 studs; he stands at it while working). Never walks the cow: it acts
@@ -7731,27 +7834,20 @@ function fieldraid.smithTick()
         return
     end
     -- Teleport: to the anvil while on shift, else beside the blacksmith to talk (accept / status / claim)
-    if s.teleport then
-        local onShift = atAnvil == "Active" or (fresh and s.state == "Active")
-        if onShift and dAnvil > 7 then
-            fieldraid.smithReach(anvilPos, 7, "anvil")
-            return
-        elseif not onShift and dHead > 14 and not (atAnvil == "Ready" and dAnvil <= 7) then
-            if head then
-                fieldraid.smithReach(Vector3.new(head.Position.X, anvilPos.Y, head.Position.Z), 12, "blacksmith")
-            elseif dAnvil > 7 then
-                fieldraid.smithReach(anvilPos, 7, "anvil")
-            end
-            if head or dAnvil > 7 then return end
+    local onShift = atAnvil == "Active" or (fresh and s.state == "Active")
+    if onShift and dAnvil > 7 then
+        fieldraid.smithReach(anvilPos, 7)
+        return
+    elseif not onShift and dHead > 14 and not (atAnvil == "Ready" and dAnvil <= 7) then
+        if head then
+            fieldraid.smithReach(Vector3.new(head.Position.X, anvilPos.Y, head.Position.Z), 12)
+        elseif dAnvil > 7 then
+            fieldraid.smithReach(anvilPos, 7)
         end
+        if head or dAnvil > 7 then return end
     end
     local talk = dHead <= 14
     local nearAnvil = dAnvil <= 7
-    if not talk and not nearAnvil then
-        fieldraid.smithStatus(head and string.format("Walk by the blacksmith (%d studs)", math.floor(math.min(dHead, dAnvil)))
-            or "Blacksmith is away from his forge")
-        return
-    end
     -- Finished sheet: turn it in (at the anvil or with him)
     if atAnvil == "Ready" or s.state == "Ready" then
         if now - s.lastClaim > 5 then
@@ -8159,10 +8255,6 @@ do
             end
             oreState.payload = nil
 
-            if oreState.anchor and root then
-                pcall(function() root.Anchored = false end)
-            end
-
             if (now - oreState.lastSearchTime > 0.1) then
                 oreState.lastSearchTime = now
                 local nextModel, nextPart = oreState.findNext(rootPos)
@@ -8199,10 +8291,6 @@ do
                 if (now - oreState.lastTeleportTime > 0.4) then
                     oreState.teleport(targetPart, oreState.model)
                     oreState.lastTeleportTime = now
-                end
-            else
-                if oreState.anchor and not root.Anchored and not dodge.isDodging and not dodge.isUnderground and not dodge.hasNearbyThreat then
-                    pcall(function() root.Anchored = true end)
                 end
             end
 
@@ -8272,7 +8360,7 @@ function updateHeartbeatConnection()
                 if chomp.debug then chomp.flushLog(false) end
                 if farm.botCheckActive then return end
                 -- Caravan raid owns the character while it runs: every farm below pauses
-                if caravan.active then return end
+                if caravan.active or autopilot.active or autopilot.mine.running or autopilot.gear.running or autopilot.owner == "smith" then return end
 
                 -- Targeted background caches refresh (only when mobs need caching)
                 if (farm.autoChompMobs or dodge.auto) and (now - cache.lastBackgroundTime > 1.5) then
@@ -8390,12 +8478,6 @@ function updateHeartbeatConnection()
             dodge.preDodgePos = nil
             dodge.preDodgeCFrame = nil
         end
-        if manatite and not manatite.auto and manatite.anchor and root then
-            pcall(function() root.Anchored = false end)
-        end
-        if mithril and not mithril.auto and mithril.anchor and root then
-            pcall(function() root.Anchored = false end)
-        end
         if not farm.on and humanoid then humanoid:Move(Vector3.zero, false) end
     end
 end
@@ -8408,10 +8490,10 @@ do
 
     MainTab:CreateSection({ Name = "Main Toggles" })
 
-    -- One switch for the hub-wide reward closer (rafting.dismissChestRewardGui): chest reveals,
-    -- reward boxes, favorite-reward and quest prompts, wherever they pop up
+    -- One switch for everything that pops up: chest reveals and reward boxes (rafting.dismissChestRewardGui),
+    -- and every other window that can be turned down (hub.dismissPrompts)
     MainTab:CreateToggle({
-        Name = "Auto-Dismiss Chests & Prompts",
+        Name = "Auto-Dismiss Prompts",
         CurrentValue = true,
         Flag = "Toggle_AutoDismissRewards",
         Callback = function(Value)
@@ -8577,6 +8659,7 @@ do
         end },
     })
 
+    -- STAGING ONLY BEGIN
     MainTab:CreateDropdown({
         Name = "Manual Chomp Speed (when Auto Max off)",
         Options = { "0.4s", "0.5s", "0.6s", "0.7s (Game Base)", "1.0s", "1.5s" },
@@ -8588,6 +8671,7 @@ do
             chomp.manualDelay = math.max(chomp.MIN, tonumber(string.match(selection, "(%d+%.?%d*)")) or chomp.MIN)
         end,
     })
+    -- STAGING ONLY END
 
     -- Debug Logs dropdown (Settings) calls this
     function chomp.setDebug(Value)
@@ -8780,6 +8864,7 @@ do
         end },
     })
 
+    -- STAGING ONLY BEGIN
     MainTab:CreateSlider({
         Name = "Dodge Detection Range (Studs)",
         Range = {10, 50},
@@ -8852,6 +8937,7 @@ do
             dodge.lingerDelay = Value
         end,
     })
+    -- STAGING ONLY END
 
 
 end
@@ -8868,9 +8954,6 @@ do
     local function setManatite(Value)
         manatite.auto = Value
         if Value then
-            if root then
-                manatite.preCFrame = root.CFrame
-            end
             manatite.model = nil
             manatite.target = nil
             manatite.payload = nil
@@ -8883,17 +8966,6 @@ do
                 Image = 4483362458,
             })
         else
-            if manatite.anchor and root then
-                pcall(function() root.Anchored = false end)
-            end
-            if manatite.returnOnDisable and manatite.preCFrame and root and char then
-                char:PivotTo(manatite.preCFrame)
-                root.CFrame = manatite.preCFrame
-                for _, part in ipairs(charBaseParts) do
-                    part.AssemblyLinearVelocity = Vector3.zero
-                    part.AssemblyAngularVelocity = Vector3.zero
-                end
-            end
             manatite.model = nil
             manatite.target = nil
             manatite.payload = nil
@@ -8904,9 +8976,6 @@ do
     local function setMithril(Value)
         mithril.auto = Value
         if Value then
-            if root then
-                mithril.preCFrame = root.CFrame
-            end
             mithril.model = nil
             mithril.orePart = nil
             mithril.payload = nil
@@ -8919,17 +8988,6 @@ do
                 Image = 4483362458,
             })
         else
-            if mithril.anchor and root then
-                pcall(function() root.Anchored = false end)
-            end
-            if mithril.returnOnDisable and mithril.preCFrame and root and char then
-                char:PivotTo(mithril.preCFrame)
-                root.CFrame = mithril.preCFrame
-                for _, part in ipairs(charBaseParts) do
-                    part.AssemblyLinearVelocity = Vector3.zero
-                    part.AssemblyAngularVelocity = Vector3.zero
-                end
-            end
             mithril.model = nil
             mithril.orePart = nil
             mithril.payload = nil
@@ -8987,17 +9045,6 @@ do
             manatite.updateESP()
             mithril.updateESP()
         end },
-        { label = "Anchor Root", default = false, fn = function(Value)
-            manatite.anchor = Value
-            mithril.anchor = Value
-            if not Value and root and not dodge.isUnderground then
-                pcall(function() root.Anchored = false end)
-            end
-        end },
-        { label = "Return on Disable", default = false, fn = function(Value)
-            manatite.returnOnDisable = Value
-            mithril.returnOnDisable = Value
-        end },
         { label = "Safe Crystal Retreat", default = true, fn = function(Value)
             dodge.retreatOnThreat = Value
             dodge.prioritizeMobsOverManatite = not Value
@@ -9022,6 +9069,7 @@ do
         end,
     })
 
+    -- STAGING ONLY BEGIN
     MiningTab:CreateSlider({
         Name = "Ore Chomp Delay",
         Range = {0.05, 0.5},
@@ -9045,6 +9093,7 @@ do
             manatite.heightOffset, mithril.heightOffset = Value, Value
         end,
     })
+    -- STAGING ONLY END
 end
 
 -- ==========================
@@ -10387,7 +10436,7 @@ do
 end
 
 function townAuction.teleportToStore()
-    if caravan.active then return end -- caravan raid owns the character
+    if caravan.active or autopilot.active then return end -- caravan raid / barn trip owns the character
     if root then
         stopCharacterVelocity()
         root.CFrame = CFrame.new(-1551, 706, 562)
@@ -10714,7 +10763,6 @@ rafting = {
     emergencyReturnHp = 25,
     emergencyDocked = false,
     isEndingVoyage = false,
-    isEndingVoyageInProgress = false,
     lastSessionEndNotify = 0,
     autoEvadeHobgoblins = true,
     autoRecoverOverboard = true,
@@ -11617,6 +11665,8 @@ do
 
     function rafting.isSiteSelected(site)
         if not site then return false end
+        if rafting.goingHome then return true end -- any shore will do
+        if rafting.voyage and rafting.voyage.sites then return rafting.voyage.sites[site.Id] == true end
         local route = rafting.route or "Hybrid Dynamic Explorer"
         if string.find(route, "Fast Sea Run", 1, true) then
             return false
@@ -12426,7 +12476,7 @@ do
 
     function rafting.castOff()
         local rem = rafting.getRemote()
-        if not rem then return end
+        if not rem or rafting.goingHome then return end
         if rafting.isCastingOff then return end
         rafting.isCastingOff = true
         rafting.lastCastOffTime = os.clock()
@@ -12438,42 +12488,24 @@ do
         rafting.unstickDirection = 0
         rafting.unstickStartTime = 0
         rafting.dockedStartTime = nil
-        local wasDocked = (rafting.status == "Docked")
         rafting.statusText = "Boarding raft..."
         rafting.updateCards()
 
         task.spawn(function()
-            local deck = rafting.getRaftDeck()
-            local onDeck = ensureCowOnDeck(deck, 6.0)
-            if onDeck then
-                local waitAnimStart = os.clock()
-                while isBoardingAnimationActive() and (os.clock() - waitAnimStart) < 6.0 and rafting.enabled do
-                    task.wait(0.2)
+            local t0, status = os.clock(), rafting.serverStatus()
+            while rafting.enabled and not rafting.goingHome and rafting.onTeam() and (status == "Docked" or status == "Ready")
+                and os.clock() - t0 < 15 do
+                if ensureCowOnDeck(rafting.getRaftDeck(), 6.0) then
+                    task.wait(0.3) -- the server has to see the cow aboard
+                    -- A dock only answers Continue; Sail is for the harbour
+                    rafting.fireRemoteSafely(if status == "Docked" then "Continue" else "Sail", nil, 1.5)
+                    if os.clock() - t0 > 6 then triggerRaftingCommand("Continue") end
                 end
-                task.wait(0.3) -- Allow native _stepDeckMotion to register and bind Key N
-                -- Dispatch departure via native Key N (FjordRafting_Continue)
-                sendRaftKey(Enum.KeyCode.N, 0.25)
-            else
-                if deck then placeCowAboveDeck(deck) end
-                sendRaftKey(Enum.KeyCode.N, 0.25)
+                task.wait(0.4)
+                status = rafting.serverStatus()
             end
-
-            -- A dock only answers Continue. Sail is for Boarding and Ready, and at a dock just gets
-            -- "Board the raft before setting sail" back. The key above worked at every logged dock, so these
-            -- are fallbacks for when it did not.
-            local departCommand = if wasDocked then "Continue" else "Sail"
-            local function stillWaiting()
-                local current = rafting.currentSnapshot
-                return current and (current.Status == "Docked" or current.Status == "Ready")
-            end
-            task.wait(0.8)
-            if stillWaiting() then
-                triggerRaftingCommand(departCommand)
-                task.wait(0.8)
-                if stillWaiting() then
-                    rafting.fireRemoteSafely(departCommand, nil, 0.5)
-                end
-            end
+            rafting.isCastingOff = false
+            if status == "Docked" or status == "Ready" or rafting.goingHome then return end
 
             -- Resume sailing state
             rafting.status = "Travelling"
@@ -12667,7 +12699,7 @@ do
         -- 1. Targeted dismissal for known reward / reveal modal ScreenGuis (RewardBoxReveal from TeamChestController, etc.)
         local targetGuiNames = { "RewardBoxReveal", "CaravanCrateReveal", "CowFavoriteReward", "FavoriteRewardPrompt", "QuestModal" }
         -- Field raid chest heal keeps its reveal open until hearts are full (fieldraid closes it)
-        local raidHealing = not force and fieldraid.auto and fieldraid.fastChest and fieldraid.chestBusy and fieldraid.inRaid()
+        local raidHealing = not force and fieldraid.auto and fieldraid.chestBusy and fieldraid.inRaid()
         for _, tName in ipairs(targetGuiNames) do
             if raidHealing and tName == "RewardBoxReveal" then continue end
             local rGui = nil
@@ -12784,6 +12816,183 @@ function rafting.pollRewardGuiUntilDismissed(timeoutSecs, force)
         end
     end)
 end
+
+-- PROMPT DISMISS BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- Windows the game opens by itself: quest offers, feedback, update notes, invites. Only their "no" button is
+-- pressed, never one that accepts, buys, joins or sends something.
+hub.PROMPT_WORDS = { ["no thanks"] = true, ["not now"] = true, ["maybe later"] = true, ["later"] = true, ["got it"] = true, ["dismiss"] = true }
+hub.PROMPT_CLOSE = { -- windows whose "no" button says something else
+    CowStartupUpdates = "Close", CowOldPartyBugReport = "CloseReport", CowEpochBlueInvite = "NotNow",
+    CowPrimordialSeal = "Dismiss", CowFeedbackPrompt = "DismissFeedback",
+}
+-- The human check is the player's to answer; the others are opened on purpose, by the player or the hub
+hub.PROMPT_KEEP = { "botcheck", "npcdialogue", "menulayer", "votekick", "joinup", "profilesetup", "tutorial", "raftyard",
+    "communitycode", "crafting", "rayfield", "cowhub", "hud", "shop", "plot", "construction", "auction", "loading" }
+hub.promptTries = setmetatable({}, { __mode = "k" })
+
+function hub.promptButton(gui)
+    if not gui:IsA("ScreenGui") or not gui.Enabled then return nil end
+    local name = string.lower(gui.Name)
+    for _, keep in ipairs(hub.PROMPT_KEEP) do
+        if string.find(name, keep, 1, true) then return nil end
+    end
+    local close = hub.PROMPT_CLOSE[gui.Name]
+    for _, d in ipairs(gui:GetDescendants()) do
+        if d:IsA("GuiButton") then
+            local text = d:IsA("TextButton") and string.match(string.lower(d.Text), "^%s*(.-)%s*$") or ""
+            if (d.Name == close or hub.PROMPT_WORDS[text]) and hub.guiVisible(d) then return d end
+        end
+    end
+    return nil
+end
+
+-- Three tries per button: one that stays up belongs to something else
+function hub.dismissPrompts()
+    local pg = plr:FindFirstChildOfClass("PlayerGui")
+    if fieldraid.autoDismiss == false or farm.botCheckActive or not pg then return end
+    for _, gui in ipairs(pg:GetChildren()) do
+        local button = hub.promptButton(gui)
+        if button and (hub.promptTries[button] or 0) < 3 then
+            hub.promptTries[button] = (hub.promptTries[button] or 0) + 1
+            hub.pressButton(button)
+        end
+    end
+end
+-- PROMPT DISMISS END
+
+-- GROUND RECOVERY BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- A cow whose feet are under the floor can't walk: MoveTo and jumps do nothing (measured 2026-12-29 in a field raid,
+-- hooves 2.4 studs under the ground, over 3 minutes). Standing normally the hooves are level with it.
+hub.ground = {
+    SINK = 1,          -- studs the hooves may be under the floor
+    HOLD = 1.5,        -- seconds stuck on the same spot before it is moved
+    DRAG = 3,          -- seconds under the floor while still sliding along
+    TRIES = 4, REST = 60, -- still buried after this many moves: leave it alone for a minute
+    FALL = 40,         -- studs under the last good spot, falling, with nothing below
+    NEAR = 150,        -- the last good spot is only used this close by
+    tries = 0, restUntil = 0, count = 0,
+    heldAt = -math.huge, -- last teleport by a farm
+}
+
+function hub.floorRay(from, length)
+    local params = RaycastParams.new()
+    params.FilterDescendantsInstances = { resolveCharacter() }
+    params.RespectCanCollide = true
+    params.IgnoreWater = true
+    local r = caravan.root()
+    if r then params.CollisionGroup = r.CollisionGroup end -- only what can hold the cow
+    return workspace:Raycast(from, Vector3.new(0, -length, 0), params)
+end
+
+function hub.insideSolid(r)
+    local params = OverlapParams.new()
+    params.FilterDescendantsInstances = { resolveCharacter() }
+    params.RespectCanCollide = true
+    if #workspace:GetPartsInPart(r, params) > 0 then return true end
+    local cell = Vector3.new(2, 2, 2)
+    local ok, materials, fill = pcall(function()
+        return workspace.Terrain:ReadVoxels(Region3.new(r.Position - cell, r.Position + cell):ExpandToGrid(4), 4)
+    end)
+    if not ok then return false end
+    local m = materials[1][1][1]
+    return m ~= Enum.Material.Air and m ~= Enum.Material.Water and fill[1][1][1] > 0.5
+end
+
+-- "buried", studs under the floor | "wedged" (inside something, no floor under it) | "falling" (out of the map) | nil
+function hub.groundTrouble(r, feet)
+    local floor = hub.floorRay(r.Position, 500)
+    local sink = floor and floor.Position.Y - feet or -math.huge
+    if sink > hub.ground.SINK then return "buried", sink end
+    local good = hub.ground.good
+    if not floor and good and r.AssemblyLinearVelocity.Y < -50 and r.Position.Y < good.Position.Y - hub.ground.FALL then return "falling" end
+    if sink < -1.5 and math.abs(r.AssemblyLinearVelocity.Y) < 5 and hub.insideSolid(r) then return "wedged" end
+    return nil, sink
+end
+
+-- Where to put the cow: straight up onto the floor it is under, else back to where it last stood normally
+function hub.groundSpot(r, feet, kind, sink)
+    local g = hub.ground
+    if g.tries <= 2 and kind == "buried" then return r.CFrame + Vector3.new(0, sink + 1, 0) end
+    if g.tries <= 2 and kind == "wedged" then
+        for up = 4, 24, 4 do
+            local top = hub.floorRay(r.Position + Vector3.new(0, up, 0), up + 4)
+            if top and top.Position.Y > feet + 1 then return r.CFrame + Vector3.new(0, top.Position.Y - feet + 1, 0) end
+        end
+    end
+    -- Ashore on a voyage the last good spot may be a deck that has moved on
+    if g.good and not rafting.onTeam() and (g.good.Position - r.Position).Magnitude < g.NEAR then
+        return g.good + Vector3.new(0, 1, 0)
+    end
+    return nil
+end
+
+function hub.recoverGround(now)
+    local g = hub.ground
+    local c, r, h = resolveCharacter(), caravan.root(), caravan.humanoid()
+    local hoof = c and c:FindFirstChild("HoofCollider", true)
+    if not r or not h or not hoof or r.Anchored or h.Sit or h.PlatformStand or caravan.blocked()
+        or c:GetAttribute("CowSitting") == true or plr:GetAttribute("CowRebirthing") == true
+        or dodge.isUnderground or aerial.active
+        or now - g.heldAt < 1 then -- a farm holds it there: the miner keeps its hooves inside the ore
+        g.since = nil
+        return
+    end
+    local feet = hoof.Position.Y - hoof.Size.Y / 2
+    local kind, sink = hub.groundTrouble(r, feet)
+    if not kind then
+        g.since = nil
+        if math.abs(sink) < 0.5 then
+            if not rafting.onTeam() then g.good = r.CFrame end
+            -- Standing for a while, not just dropping back in
+            g.fineAt = g.fineAt or now
+            if now - g.fineAt > 3 then g.tries = 0 end
+        end
+        return
+    end
+    g.fineAt = nil
+    if now < g.restUntil then return end
+    if not g.since or g.kind ~= kind then
+        g.kind, g.since, g.stillAt, g.pos = kind, now, now, r.Position
+        return
+    end
+    if (r.Position - g.pos).Magnitude > 1 then g.stillAt, g.pos = now, r.Position end
+    if not (now - g.stillAt >= g.HOLD or kind == "buried" and now - g.since >= g.DRAG or kind == "falling" and now - g.since >= 0.4) then return end
+    g.since = nil
+    g.tries += 1
+    if g.tries > g.TRIES then
+        g.tries, g.restUntil = 0, now + g.REST
+        return
+    end
+    local spot = hub.groundSpot(r, feet, kind, sink)
+    if not spot then return end
+    g.count += 1
+    g.last = string.format("%s%s at %s, try %d", kind, sink and string.format(" %.1f studs", sink) or "", tostring(r.Position), g.tries)
+    caravan.teleport(spot)
+    g.heldAt = -math.huge
+end
+-- GROUND RECOVERY END
+
+hub.spawn(function()
+    while true do
+        task.wait(0.25)
+        pcall(hub.recoverGround, os.clock())
+    end
+end)
+
+function hub.pressButton(button)
+    if firesignal then
+        pcall(firesignal, button.Activated)
+    else
+        activateGuiButton(button)
+    end
+end
+
+hub.spawn(function()
+    while true do
+        task.wait(1)
+        pcall(hub.dismissPrompts)
+    end
+end)
 
 do
     local ProximityPromptService = game:GetService("ProximityPromptService")
@@ -13342,7 +13551,7 @@ function rafting.lootReachChests(dockSite, deck)
         end
 
         -- Resume voyage
-        if rafting.autoContinueFromDock or rafting.autoLoop then
+        if rafting.autoContinueFromDock or rafting.autoLoop or rafting.voyage then
             local waitSecs = rafting.dockMaxWaitSeconds or 4
             rafting.statusText = string.format("Docked at %s. Reach cleared! Resuming in %ds...", dockSite.Id, waitSecs)
             rafting.updateCards()
@@ -13621,7 +13830,6 @@ function rafting.handleSnapshot(payload)
         rafting.isLootingChest = false
         rafting.cancelLooting = false
         rafting.isEndingVoyage = false
-        rafting.isEndingVoyageInProgress = false
         rafting.dockedStartTime = nil
         rafting.incomingRocks = {}
         rafting.isDockedState = false
@@ -13656,7 +13864,6 @@ function rafting.handleSnapshot(payload)
     if payload.Status == "Ready" and rafting.enabled and not rafting.isSailing then
         rafting.cancelLooting = false
         rafting.isEndingVoyage = false
-        rafting.isEndingVoyageInProgress = false
         rafting.dockedStartTime = nil
         rafting.status = "Ready"
         rafting.isSailing = true
@@ -13669,7 +13876,6 @@ function rafting.handleSnapshot(payload)
     elseif payload.Status == "Departing" then
         rafting.cancelLooting = false
         rafting.isEndingVoyage = false
-        rafting.isEndingVoyageInProgress = false
         rafting.dockedStartTime = nil
         rafting.status = "Departing"
         rafting.isSailing = true
@@ -13680,7 +13886,6 @@ function rafting.handleSnapshot(payload)
     elseif payload.Status == "Travelling" then
         rafting.cancelLooting = false
         rafting.isEndingVoyage = false
-        rafting.isEndingVoyageInProgress = false
         rafting.dockedStartTime = nil
         if not rafting.isDockedState and not rafting.isLootingChest then
             rafting.status = "Travelling"
@@ -13806,7 +14011,7 @@ function rafting.handleSnapshot(payload)
                     if site and curDeck then
                         -- Paced arrival settle: pause 0.5s for boat physics to settle against shore before looting
                         task.delay(0.5, function()
-                            if rafting.isDockedState and not rafting.isEndingVoyage then
+                            if rafting.isDockedState and not rafting.isEndingVoyage and not rafting.goingHome then
                                 rafting.lootReachChests(site, curDeck)
                             else
                                 task.delay(3.0, function()
@@ -13875,7 +14080,6 @@ end
 function rafting.handleBoarding(payload)
     rafting.cancelLooting = false
     rafting.isEndingVoyage = false
-    rafting.isEndingVoyageInProgress = false
     rafting.dockedStartTime = nil
     rafting.status = "Boarding"
     rafting.statusText = "Boarding raft (walking aboard)..."
@@ -13892,8 +14096,8 @@ function rafting.stepSteering(dt)
         return
     end
 
-    -- Snapshot timeout: if server stopped sending snapshots for > 4.0s, session ended or raft despawned
-    if rafting.lastSnapshotTime and (os.clock() - rafting.lastSnapshotTime > 4.0) then
+    -- The server only sends changes, so a docked raft is quiet: it is gone only once we are off its team
+    if rafting.lastSnapshotTime and (os.clock() - rafting.lastSnapshotTime > 4.0) and not rafting.onTeam() then
         rafting.onSessionEnded("Raft session ended (snapshots timed out).")
         return
     end
@@ -14329,7 +14533,7 @@ function rafting.stepSteering(dt)
 
     -- Emergency Health Return (Debounced & Single-Trigger)
     local hp = snap.Health or 100
-    if (rafting.isHealthLow(hp, snap.MaxHealth) or snap.Adrift) and not rafting.isEndingVoyage then
+    if (rafting.isHealthLow(hp, snap.MaxHealth) or snap.Adrift) and not rafting.isEndingVoyage and not rafting.goingHome then
         if rafting.status == "Docked" or rafting.isDockedState or rafting.isLootingChest then
             if not rafting.emergencyDocked then
                 rafting.emergencyDocked = true
@@ -14410,61 +14614,23 @@ function rafting.getLaunchTarget()
     return nil, nil, CFrame.new(-240.12, 705.5, 12.35)
 end
 
+-- Server status of the voyage the cow is on: Boarding, Ready, Departing, Travelling, Docked or nil
+function rafting.serverStatus()
+    return Players.LocalPlayer:GetAttribute("CowRaftingStatus")
+end
+
+-- Starts a voyage and stays with it until the raft is under way. Returns false and the reason if it isn't.
+-- "Start" only needs the cow at the launch: no prompt, no key, no focused window.
+rafting.START_TRIES = 3
+rafting.BOARD_LIMIT = 60 -- seconds; the game's own walk aboard takes about 5
 function rafting.startVoyage()
-    rafting.cancelLooting = false
-    rafting.isEndingVoyage = false
-    rafting.isEndingVoyageInProgress = false
-    rafting.isLootingChest = false
-    rafting.isDockedState = false
-
-    local rem = rafting.getRemote()
-    if not rem then
+    if not rafting.getRemote() then
         Window:Notify({ Title = "Error", Content = "RaftingRequest remote not found.", Duration = 4 })
-        return
+        return false, "RaftingRequest remote not found"
     end
-
-    local part, prompt, targetCF = rafting.getLaunchTarget()
-
-    -- Enforce Launch Distance Check: walk naturally to the Launch prompt in all modes
-    if root then
-        local launchPos = part and part.Position or Vector3.new(-240.12, 703.99, 12.35)
-        local dist = (root.Position - launchPos).Magnitude
-        if dist > 5.0 then
-            if dist <= 250 then
-                rafting.statusText = "Walking to Harbour launch..."
-                rafting.updateCards()
-                naturalWalkTo(launchPos, 15.0, 4.0)
-            else
-                stopCharacterVelocity()
-                root.CFrame = (targetCF or CFrame.new(-240.12, 705.5, 12.35)) * CFrame.new(0, 0, 20)
-                task.wait(0.2)
-                naturalWalkTo(launchPos, 8.0, 4.0)
-            end
-        end
-        -- Face the launch prompt / part naturally
-        stopCharacterVelocity()
-        local lookTarget = Vector3.new(launchPos.X, root.Position.Y, launchPos.Z)
-        root.CFrame = CFrame.new(root.Position, lookTarget)
-        task.wait(0.4)
-    end
-
-    -- 1. Fire server from the dock to create/start voyage session (N and H do not work until on deck)
-    rafting.fireRemoteSafely("Start", nil, 1.0)
-    if prompt and prompt.Enabled then
-        if fireproximityprompt then
-            pcall(fireproximityprompt, prompt)
-        end
-        if getconnections then
-            local conns = getconnections(prompt.Triggered)
-            if conns and #conns > 0 then
-                for _, c in ipairs(conns) do
-                    if c.Function then pcall(c.Function) end
-                end
-            end
-        end
-    end
-
     rafting.enabled = true
+    rafting.cancelLooting = false
+    rafting.isLootingChest = false
     rafting.sessionId = nil
     rafting.deckPart = nil
     rafting.raftModel = nil
@@ -14489,125 +14655,65 @@ function rafting.startVoyage()
     rafting.abandonedSiteId = nil
     rafting.coveDislodgeUntil = nil
     rafting.isEndingVoyage = false
-    rafting.isEndingVoyageInProgress = false
     rafting.emergencyDocked = false
-    rafting.initClientListener()
-    rafting.startSteeringLoop()
-    rafting.statusText = "Boarding raft at Harbour berth..."
     rafting.isSailing = false
-    if root then pcall(function() root.Anchored = false end) end
-    rafting.updateCards()
+    rafting.initClientListener()
 
-    -- 2. Boarding & Departure Sequence: wait for boarding animation to end before pressing N
-    task.spawn(function()
-        -- Wait for raft deck instance to stream in
-        local deck = nil
-        local waitDeckStart = os.clock()
-        while (os.clock() - waitDeckStart) < 8.0 and rafting.enabled do
-            deck = rafting.getRaftDeck()
-            if deck then break end
-            task.wait(0.25)
-        end
+    local function fail(reason)
+        rafting.telemetryEvent("RaftBoardingFailed", { Reason = reason, Deck = rafting.getRaftDeck() ~= nil })
+        rafting.releaseMuster()
+        rafting.onSessionEnded(reason)
+        return false, reason
+    end
 
-        -- Let native boarding animation/cutscene play naturally without interference!
-        rafting.statusText = "Boarding cutscene playing..."
+    for try = 1, rafting.START_TRIES do
+        if rafting.onTeam() or not rafting.enabled then break end
+        rafting.statusText = "Going to the Harbour launch..."
         rafting.updateCards()
-
-        -- Brief initial delay to ensure cutscene starts and attributes/HUD mount
-        task.wait(0.6)
-
-        local animWaitStart = os.clock()
-        while (os.clock() - animWaitStart) < 12.0 and rafting.enabled do
-            local snap = rafting.currentSnapshot
-            if snap and (snap.Status == "Travelling" or (snap.Speed and snap.Speed > 5)) then
-                break
-            end
-
-            -- If Continue button is already visible and active, animation has 100% finished!
-            if isContinueButtonActive() then
-                break
-            end
-
-            -- Check if boarding animation or cutscene attributes are still active
-            if not isBoardingAnimationActive() and (os.clock() - animWaitStart) > 2.5 then
-                -- Animation has stopped and minimum buffer has elapsed
-                break
-            end
-
-            task.wait(0.25)
+        local part, _, launchCF = rafting.getLaunchTarget()
+        local at = part and part.Position or launchCF.Position
+        if not root or (root.Position - at).Magnitude > 12 or try > 1 then
+            if not caravan.land(launchCF, 30) then return fail("Couldn't reach the Harbour launch") end
         end
+        task.wait(1) -- the server has to see the cow there first
+        rafting.statusText = "Launching the raft..."
+        rafting.updateCards()
+        rafting.fireRemoteSafely("Start", nil, 1.0)
+        local t0 = os.clock()
+        while not rafting.onTeam() and os.clock() - t0 < 10 do task.wait(0.2) end
+    end
+    if not rafting.onTeam() then return fail("The raft yard didn't launch a raft") end
 
-        -- Confirm cow is physically in bounds and on/above the deck now that animation finished
-        local currentDeck = rafting.getRaftDeck() or deck
-        local onDeck = isCowOnDeck(currentDeck)
-        if not onDeck then
-            onDeck = ensureCowOnDeck(currentDeck, 4.0)
-        end
-
-        if onDeck then
-            Window:Notify({ Title = "Rafting Started", Content = "Boarding complete. Activating Key N / Harbour departure...", Duration = 3 })
-            task.wait(0.4) -- Allow RaftingController to register deck contact and bind Key N
-        else
-            rafting.statusText = "Boarding raft deck..."
+    rafting.startSteeringLoop()
+    rafting.statusText = "Boarding the raft..."
+    rafting.updateCards()
+    local t0 = os.clock()
+    while rafting.enabled and rafting.onTeam() and os.clock() - t0 < rafting.BOARD_LIMIT do
+        local status, waited = rafting.serverStatus(), os.clock() - t0
+        if status == "Travelling" or status == "Departing" or status == "Docked" then
+            rafting.isSailing = true
+            rafting.status = "Travelling"
+            rafting.statusText = "Voyage underway! Steering engaged..."
             rafting.updateCards()
+            return true
+        elseif status == "Ready" then
+            rafting.fireRemoteSafely("Sail", nil, 2.0)
+            if waited > 30 then triggerRaftingCommand("Continue") end
+        elseif waited > 14 then
+            -- The game's walk aboard got stuck: skip it, then put the cow on the deck ourselves
+            rafting.fireRemoteSafely("BoardSkip", nil, 5.0)
+            if waited > 22 then ensureCowOnDeck(rafting.getRaftDeck(), 2.0) end
         end
-
-        local waitStart = os.clock()
-        while (os.clock() - waitStart) < 25.0 and rafting.enabled do
-            local snap = rafting.currentSnapshot
-            if snap and (snap.Status == "Travelling" or (snap.Speed and snap.Speed > 5)) then
-                rafting.status = "Travelling"
-                rafting.isSailing = true
-                rafting.statusText = "Voyage underway! Steering engaged..."
-                rafting.updateCards()
-                break
-            end
-
-            currentDeck = rafting.getRaftDeck() or deck
-            if currentDeck and root then
-                if isCowOnDeck(currentDeck) then
-                    -- ONLY pulse Key N & Continue button when verified on deck in bounds and animation finished!
-                    sendRaftKey(Enum.KeyCode.N, 0.25)
-                    triggerRaftingCommand("Continue")
-                else
-                    -- Player is off-deck or separated: re-board first, DO NOT press N while off deck
-                    ensureCowOnDeck(currentDeck, 2.0)
-                end
-            end
-
-            -- Single debounced fallback after 5.0 seconds without moving. Aboard only: off the deck the server
-            -- answers "Join a raft first." / "Board the raft before setting sail." (18 in the logs)
-            if (os.clock() - waitStart) > 5.0 and currentDeck and isCowOnDeck(currentDeck) then
-                rafting.fireRemoteSafely("Sail", nil, 2.0)
-                rafting.fireRemoteSafely("Vote", nil, 2.0)
-            end
-
-            task.wait(1.5)
-        end
-
-        -- Boarding watchdog: Start opens a muster session, but boarding needs the launch prompt. If the cow never
-        -- got aboard, the server holds the player on the raft team (pinned at the yard) until the muster is
-        -- cancelled; Return and Leave don't release it, Cancel does.
-        if rafting.enabled and not rafting.isSailing and not rafting.isEndingVoyageInProgress then
-            local reason = "Boarding failed: never got aboard"
-            local focusFn = isrbxactive or iswindowactive
-            local okF, active = pcall(function() return type(focusFn) == "function" and focusFn() end)
-            if okF and active == false then
-                reason = reason .. " (Roblox window unfocused: prompts can't fire)"
-            end
-            rafting.telemetryEvent("RaftBoardingFailed", { Deck = rafting.getRaftDeck() ~= nil })
-            rafting.releaseMuster()
-            rafting.statusText = reason
-            rafting.updateCards()
-            rafting.onSessionEnded(reason)
-        end
-    end)
+        task.wait(0.3)
+    end
+    return fail(rafting.enabled and "Boarding failed: never got aboard" or "Voyage start cancelled")
 end
 
--- Leave a session that is still mustering (not sailing): only Cancel releases the raft team
+-- Leave a session that is still mustering (not under way): only Cancel releases the raft team
 function rafting.releaseMuster()
     local lp = Players.LocalPlayer
-    if lp and lp:GetAttribute("CowRaftingTeam") ~= nil and not rafting.isSailing then
+    local status = rafting.serverStatus()
+    if lp and lp:GetAttribute("CowRaftingTeam") ~= nil and (status == nil or status == "Boarding" or status == "Ready") then
         rafting.fireRemoteSafely("Cancel", nil, 1.0)
         local t0 = os.clock()
         while lp:GetAttribute("CowRaftingTeam") ~= nil and os.clock() - t0 < 5 do task.wait(0.25) end
@@ -14616,12 +14722,28 @@ function rafting.releaseMuster()
     return true
 end
 
+function rafting.rescue(oldDeck)
+    if root then
+        local rPos = root.Position
+        local inRiver = (rPos.X > 50) or (rPos.Y < 703.0) or (humanoid and humanoid.FloorMaterial == Enum.Material.Water)
+        if inRiver then
+            local deck = (not rafting.isEndingVoyage) and (rafting.getRaftDeck() or oldDeck)
+            if deck and deck.Parent and (root.Position - deck.Position).Magnitude <= 35.0 then
+                placeCowAboveDeck(deck)
+                safeNotify({ Title = "Rafting Recovered", Content = "Returned safely to boat deck.", Duration = 3 })
+            else
+                rafting.teleportToRaftYard()
+                safeNotify({ Title = "River Failsafe", Content = "Rescued from river! Returned to dock.", Duration = 3 })
+            end
+        end
+    end
+end
+
 function rafting.onSessionEnded(reason)
     rafting.telemetryEvent("SessionEnded", reason)
     rafting.telemetryFlush(true)
     rafting.isSailing = false
     rafting.isEndingVoyage = false
-    rafting.isEndingVoyageInProgress = false
     rafting.cancelLooting = true
     rafting.isLootingChest = false
     rafting.isDockedState = false
@@ -14655,22 +14777,11 @@ function rafting.onSessionEnded(reason)
     end
 
     -- River rescue failsafe: ensure player is never abandoned in river water
+    rafting.rescuing = true -- a voyage isn't over before this is
     task.spawn(function()
         task.wait(0.5)
-        if root then
-            local rPos = root.Position
-            local inRiver = (rPos.X > 50) or (rPos.Y < 703.0) or (humanoid and humanoid.FloorMaterial == Enum.Material.Water)
-            if inRiver then
-                local deck = (not rafting.isEndingVoyage) and (rafting.getRaftDeck() or oldDeck)
-                if deck and deck.Parent and (root.Position - deck.Position).Magnitude <= 35.0 then
-                    placeCowAboveDeck(deck)
-                    safeNotify({ Title = "Rafting Recovered", Content = "Returned safely to boat deck.", Duration = 3 })
-                else
-                    rafting.teleportToRaftYard()
-                    safeNotify({ Title = "River Failsafe", Content = "Rescued from river! Returned to dock.", Duration = 3 })
-                end
-            end
-        end
+        rafting.rescue(oldDeck)
+        rafting.rescuing = false
     end)
 
     if reason then
@@ -14724,46 +14835,187 @@ function rafting.scheduleLoopRestart()
 end
 
 function rafting.endVoyage()
-    if rafting.isEndingVoyageInProgress then return end
-    rafting.isEndingVoyageInProgress = true
-    rafting.isEndingVoyage = true
-    rafting.cancelLooting = true
-    rafting.isLootingChest = false
-    rafting.isDockedState = false
-    rafting.isSailing = false
-    rafting.status = "Idle"
-
-    local mustering = not rafting.isSailing and Players.LocalPlayer:GetAttribute("CowRaftingTeam") ~= nil
-    triggerRaftingCommand("Return")
-    task.wait(0.2)
-    rafting.fireRemoteSafely("Return", nil, 1.0)
-    if mustering then
-        rafting.releaseMuster()
-    else
-        -- Mid-river with the cow off the raft, the server refuses Return ("All surviving crew must board first")
-        -- and the session stays open. Only then: back onto the deck and ask again.
-        task.spawn(function()
-            local lp = Players.LocalPlayer
-            task.wait(4)
-            if lp:GetAttribute("CowRaftingTeam") ~= nil and not isCowOnDeck(rafting.getRaftDeck()) then
-                rafting.telemetryEvent("RaftReturnReboard", {})
-                rafting.teleportToDeck()
-                task.wait(1.5)
-                rafting.fireRemoteSafely("Return", nil, 1.0)
-            end
-        end)
+    if rafting.goingHome then -- already on the way: callers expect the raft to be home when this returns
+        while rafting.goingHome do task.wait(0.2) end
+        return
     end
-    -- No teleport here: the session is still open until the server ends it, and pulling the cow off a sailing
-    -- raft was followed by a death and a respawn elsewhere. scheduleLoopRestart (via onSessionEnded) brings the
-    -- cow back once the session has closed, and startVoyage teleports it to the launch if it is far away.
-    rafting.onSessionEnded("Voyage ended. Returned to shore.")
+    -- A muster (crew still on shore) needs Cancel, a voyage needs Return
+    local team, status = Players.LocalPlayer:GetAttribute("CowRaftingTeam"), rafting.serverStatus()
+    local session = rafting.sessionId
+    rafting.cancelLooting = true
+    if team ~= nil and (status == "Boarding" or status == "Ready") then
+        rafting.releaseMuster()
+    elseif team ~= nil then
+        rafting.goingHome = true
+        local ok, err = pcall(rafting.returnToLaunch, team)
+        rafting.goingHome = false
+        if not ok then rafting.telemetryEvent("RaftReturnError", tostring(err)) end
+    end
+    -- The server's RaftingEnded event may have closed it already
+    if session == nil or rafting.endedSessionId ~= session then rafting.onSessionEnded("Voyage ended. Returned to shore.") end
+end
+
+-- RAFT HOME BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- The server only takes the raft back at a shore ("Wait for a shoreline stop.") with the crew on deck. Mid-river the
+-- raft steers on to the nearest shore first. Leaving it instead would sink it: the boat would be gone.
+rafting.RETURN_LIMIT = 360
+function rafting.returnToLaunch(team)
+    local lp = Players.LocalPlayer
+    local t0, tries = os.clock(), 0
+    local wasEnabled = rafting.enabled
+    rafting.enabled = true -- keeps the steering going
+    rafting.initClientListener()
+    while lp:GetAttribute("CowRaftingTeam") == team and os.clock() - t0 < rafting.RETURN_LIMIT do
+        local snap = rafting.currentSnapshot
+        local x = snap and snap.Frame and snap.Frame.Position.X or 0
+        if farm.botCheckActive then
+            task.wait(1)
+        elseif rafting.serverStatus() == "Docked" or x >= 6590 then
+            rafting.cancelLooting = true
+            local deck = rafting.getRaftDeck()
+            if deck and not rafting.isCowOnDeck(deck) then
+                rafting.reboard()
+                task.wait(1.5) -- the server has to see the cow aboard
+            end
+            tries += 1
+            rafting.statusText = "Returning to the launch..."
+            rafting.telemetryEvent("RaftReturn", { Try = tries, OnDeck = deck ~= nil and rafting.isCowOnDeck(deck) })
+            rafting.fireRemoteSafely("Return", nil, 1.0)
+            local sent = os.clock()
+            while lp:GetAttribute("CowRaftingTeam") == team and os.clock() - sent < 5 do task.wait(0.2) end
+        else
+            -- Under way: the dock and snapshot handlers may have left the steering off
+            rafting.isEndingVoyage, rafting.isDockedState, rafting.isLootingChest = false, false, false
+            rafting.status, rafting.isSailing = "Travelling", true
+            rafting.statusText = "Heading for the nearest shore to return..."
+            rafting.startSteeringLoop()
+            rafting.keepAboard()
+            task.wait(0.5)
+        end
+    end
+    rafting.enabled = wasEnabled
+    if lp:GetAttribute("CowRaftingTeam") ~= team then return true end
+    -- Give up on this raft: nothing may wait for it any longer
+    rafting.strandedTeam = team
+    rafting.telemetryEvent("RaftReturnFailed", { Team = tostring(team) })
+    return false
+end
+-- RAFT HOME END
+
+-- Puts the cow on the raft, wherever it is by now, and holds it there until the deck has loaded
+function rafting.reboard()
+    local t0 = os.clock()
+    while os.clock() - t0 < 15 and rafting.onTeam() and not caravan.blocked() do
+        local deck, snap = rafting.getRaftDeck(), rafting.currentSnapshot
+        local frame = deck and deck.CFrame or snap and snap.Frame
+        if not frame or not root then return false end
+        if deck and isCowOnDeck(deck) and caravan.groundAt(root.Position) then return true end
+        stopCharacterVelocity()
+        root.CFrame = frame * CFrame.new(0, 6, 0)
+        caravan.groundAt(frame.Position) -- asks for the area
+        task.wait()
+    end
+    return false
+end
+
+-- A cow that died, fell in or was carried off belongs back on a raft that is under way
+function rafting.keepAboard()
+    local status = rafting.serverStatus()
+    if (status ~= "Travelling" and status ~= "Departing") or rafting.isLootingChest or caravan.blocked() or not root then return end
+    local deck, snap = rafting.getRaftDeck(), rafting.currentSnapshot
+    local frame = deck and deck.CFrame or snap and snap.Frame
+    local off = frame and (root.Position - frame.Position).Magnitude or 0
+    if off <= 25 then rafting.offDeckAt = nil return end
+    rafting.offDeckAt = rafting.offDeckAt or os.clock()
+    if os.clock() - rafting.offDeckAt < 3 then return end -- the game lifts a swimming cow back by itself
+    rafting.offDeckAt = nil
+    rafting.telemetryEvent("RaftReboard", { Off = math.floor(off) })
+    rafting.reboard()
+end
+
+-- RAFT DOCK BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- Nothing arrives from the server while the raft lies at a shore, so this has its own clock: cast off again when
+-- nobody is looting, and go home when the raft doesn't get away
+rafting.DOCK_IDLE, rafting.DOCK_TRIES = 12, 4
+function rafting.watchDock(run)
+    if rafting.serverStatus() ~= "Docked" or rafting.isLootingChest or rafting.isCastingOff then
+        if rafting.serverStatus() ~= "Docked" then run.dockTries = 0 end
+        run.dockIdleAt = os.clock()
+        return
+    end
+    if os.clock() - (run.dockIdleAt or os.clock()) < rafting.DOCK_IDLE then return end
+    run.dockIdleAt = os.clock()
+    run.dockTries = (run.dockTries or 0) + 1
+    rafting.telemetryEvent("RaftDockIdle", { Try = run.dockTries })
+    if run.dockTries > rafting.DOCK_TRIES then
+        run.home = "couldn't leave the shore"
+    else
+        rafting.castOff()
+    end
+end
+-- RAFT DOCK END
+
+-- One whole voyage; returns when the raft is home (or lost) and the cow is free.
+--   sites: set of site ids to stop at (nil = the Rafting tab's choice) · oneChest: go home after the first one
+--   alive: false = bring the raft home now
+-- Returns whether the raft got under way, how it ended, and the number of chests.
+rafting.VOYAGE_LIMIT = 1200
+function rafting.runVoyage(o)
+    local run = { sites = o.sites, chests = 0 }
+    rafting.voyage = run
+    rafting.autoLoop = false
+    local ok, sailed, why = pcall(function()
+        if not run.sites then
+            rafting.ensureDynamicSites()
+            local any = false
+            for _, site in ipairs(rafting.allSites or {}) do any = any or rafting.isSiteSelected(site) end
+            if not any then run.sites = o.fallback end
+        end
+        rafting.onChestLooted = function(siteId)
+            run.chests += 1
+            if o.oneChest and (not run.sites or run.sites[siteId]) then run.home = "chest opened" end
+        end
+        if rafting.onTeam() then rafting.endVoyage() end -- a raft left over from before
+        local started, reason = rafting.startVoyage()
+        if not started then return false, reason end
+        local t0 = os.clock()
+        while rafting.onTeam() do
+            if not o.alive() then
+                run.home = "stopped"
+            elseif not run.home and os.clock() - t0 > rafting.VOYAGE_LIMIT then
+                run.home = "time limit"
+            end
+            if run.home then
+                rafting.endVoyage()
+                break
+            end
+            rafting.keepAboard()
+            rafting.watchDock(run)
+            task.wait(0.5)
+        end
+        return true, run.home or rafting.statusText
+    end)
+    local t0 = os.clock()
+    while rafting.rescuing and os.clock() - t0 < 40 do task.wait(0.2) end
+    rafting.onChestLooted = nil
+    rafting.voyage = nil
+    rafting.enabled = false
+    pcall(rafting.stopSteeringLoop)
+    if not ok then return false, "error: " .. tostring(sailed), run.chests end
+    return sailed, why, run.chests
+end
+
+-- On a raft team the server still holds us to (a raft that would not return doesn't count)
+function rafting.onTeam()
+    local team = Players.LocalPlayer:GetAttribute("CowRaftingTeam")
+    return team ~= nil and team ~= rafting.strandedTeam
 end
 
 function rafting.teleportToRaftYard()
     if root and char then
         stopCharacterVelocity()
-        local part, prompt, targetCF = rafting.getLaunchTarget()
-        root.CFrame = targetCF or CFrame.new(-240.12, 705.5, 12.35)
+        local _, _, targetCF = rafting.getLaunchTarget()
+        if not caravan.land(targetCF, 30) then return end
         safeNotify({ Title = "Teleported", Content = "Teleported to Fjord Raft Launch Pad.", Duration = 3 })
     end
 end
@@ -14804,6 +15056,8 @@ function rafting.initClientListener()
                     for k, v in pairs(payload) do
                         if k ~= "Removed" then merged[k] = v end
                     end
+                    -- Hub reloaded mid-river: the full snapshot was missed, the player attribute still has the status
+                    if merged.Status == nil then merged.Status = Players.LocalPlayer:GetAttribute("CowRaftingStatus") end
                     if type(payload.Removed) == "table" then
                         for _, k in ipairs(payload.Removed) do merged[k] = nil end
                     end
@@ -15015,7 +15269,6 @@ do
             if Value then
                 rafting.cancelLooting = false
                 rafting.isEndingVoyage = false
-                rafting.isEndingVoyageInProgress = false
                 rafting.lastStepOkAt = nil
                 rafting.initClientListener()
                 rafting.startSteeringLoop()
@@ -15041,7 +15294,7 @@ do
         row:CreateButton({
             Name = "Start Rafting Voyage",
             Callback = function()
-                rafting.startVoyage()
+                task.spawn(rafting.startVoyage)
             end,
         })
 
@@ -15057,17 +15310,6 @@ do
             Name = "Return to Shore / Dock",
             Callback = function()
                 rafting.endVoyage()
-            end,
-        })
-        row:CreateButton({
-            Name = "Dismiss Reward GUI Now",
-            Callback = function()
-                local didDismiss = rafting.dismissChestRewardGui(true)
-                if didDismiss then
-                    Window:Notify({ Title = "Chest GUI", Content = "Dismissed reward popup.", Duration = 2 })
-                else
-                    Window:Notify({ Title = "Chest GUI", Content = "No active reward popup found.", Duration = 2 })
-                end
             end,
         })
     end
@@ -15234,6 +15476,7 @@ do
         end },
     })
 
+    -- STAGING ONLY BEGIN
     RaftingTab:CreateSlider({
         Name = "Min Stamina to Boost (%)",
         Range = {10, 90},
@@ -15269,6 +15512,7 @@ do
             rafting.dockMaxWaitSeconds = Value
         end,
     })
+    -- STAGING ONLY END
 end
 
 -- ==========================
@@ -15295,31 +15539,15 @@ do
         KICK_HOLD_CONFIRM = 1,   -- hold dropped if CowKickHolding isn't set after 1 s
         KICK_HOLD_MAX = 8,
         KICK_RETRY = 1.5,
-        GUIDE_OFFSET = 3,        -- CloseRadius 4 (+2 per moo)
-        TARGET_OFFSET = 3,
+        GUIDE_LEAD = 3,          -- walk this far ahead of the guide; CloseRadius 4 gives +2 per moo
         TARGET_SCAN = 0.25,
         REVEAL_RETRY = 1,
         SCARE_RADIUS = 14,       -- Intimidation.Radius 15
-        ACT_REACH = 6,
-        PATH_DIRECT = 30,
-        PATH_RECOMPUTE = 2,
-        PATH_GOAL_SHIFT = 12,
-        WAYPOINT_REACH = 3,
-        SPRINT_FAR = 14,
-        SPRINT_RESUME = 0.9,     -- start sprinting at >= 90% stamina
-        SPRINT_STOP = 0.15,      -- stop at <= 15%, walk to refill
-        STAMINA_MIN_MAX = 4,     -- Config.Character.BaseSprintCapacity; upgrades raise it
-        WATER_SAMPLE = 4,        -- studs between water checks on a straight walk
-        INTERCEPT_SPEED = 18,
-        INTERCEPT_STEP = 20,     -- route samples ahead of the guide (studs)
-        INTERCEPT_DETOUR = 1.3,  -- path length vs straight line
-        INTERCEPT_MAX = 800,     -- furthest route point ahead to consider
-        RETURN_TIMEOUT = 90,
-        STUCK_TIME = 1.5,        -- seconds with < STUCK_MOVE studs of progress while walking
-        STUCK_MOVE = 2,
-        STUCK_SIDESTEP = 6,      -- jump and step this far sideways, then re-path
-        STUCK_DODGE = 0.8,
-        BARN_POS = Vector3.new(-528, 705, 564), -- natural mode starts and ends here: dry land, away from the river
+        ACT_REACH = 5,
+        SCARE_SECONDS = 60,      -- 600 fear at 19 per 1.6 s
+        LOOT_MIN = 20,           -- a stopped caravan is worth walking to with this many seconds of loot left
+        HOME_SECONDS = 120,      -- longest walk back to the interrupted farm
+        BARN_POS = Vector3.new(-528, 705, 610), -- inside CowWorld.SafetyVolumes.Barn (z 579-674), which sets CowInBarn
         GRUMPY_MISSES = 3,
         GRUMPY_UNANSWERED = 5,   -- in-range Grumpy sends with no Fear rise -> plain Moo
         FEAR_LOG_INTERVAL = 5,
@@ -15335,10 +15563,6 @@ do
     caravan.Rules = sharedModule("CaravanRules")
     caravan.Route = sharedModule("CaravanRoute")
 
-    caravan.natural = false
-    caravan.lootOnly = false
-    caravan.grazeBarrels = true
-    caravan.useGrumpy = true
     caravan.debug = false
     caravan.grumpyState = "unknown" -- unknown / ok / rejected
     caravan.grumpyMisses = 0
@@ -15348,9 +15572,6 @@ do
     caravan.hold = nil              -- { part, since, lastKeep } during a held kick
     caravan.kickBackoff = 0
     caravan.kickId = 100000         -- above the game's own RequestId counter
-    caravan.walk = { waypoints = nil, idx = 0, goal = nil, computedAt = 0, lastGoal = nil, lastMoveAt = 0, skipped = 0, state = "idle" }
-    caravan.sprinting = false
-    caravan.returningSince = nil
     caravan.savedCF = nil
     caravan.reface = false
     caravan.barrelLock = nil
@@ -15381,33 +15602,37 @@ do
         return math.sqrt(dx * dx + dz * dz)
     end
 
-    -- `offset` studs from pos on the side the cow is already on
-    function caravan.standPoint(pos, offset)
-        local r = caravan.root()
-        if not r then return nil end
-        local away = r.Position - pos
-        away = Vector3.new(away.X, 0, away.Z)
-        if away.Magnitude < 0.1 then away = Vector3.xAxis end
-        return pos + away.Unit * offset
-    end
-
+    -- For the other farms (barn trip, mining). The caravan farm itself only walks.
     function caravan.teleport(cf)
         local r = caravan.root()
         if not r then return end
         setRootCFrame(cf, r)
+        hub.ground.heldAt = os.clock()
         pcall(function()
             r.AssemblyLinearVelocity = Vector3.zero
             r.AssemblyAngularVelocity = Vector3.zero
         end)
     end
 
-    function caravan.teleportBarn()
-        caravan.teleport(CFrame.new(CFG.BARN_POS))
+    -- CARAVAN LAND BEGIN (scripts/test_autopilot.py runs this block with stubs)
+    -- Teleport and hold the cow there until the ground under it has loaded. Waits for the cow itself to load
+    -- first. False = the cow died, was stopped or the ground never came; it is not moved any further then.
+    function caravan.land(cf, timeout)
+        local t0 = os.clock()
+        while caravan.loading() and os.clock() - t0 < 60 do task.wait(0.2) end
+        t0 = os.clock()
+        while os.clock() - t0 < (timeout or 60) do
+            if caravan.blocked() then return false end
+            caravan.teleport(cf)
+            if caravan.groundAt(cf.Position) then return true end
+            task.wait()
+        end
+        return false
     end
+    -- CARAVAN LAND END
 
-    function caravan.standAt(pos, offset)
-        local stand = caravan.standPoint(pos, offset)
-        if stand then caravan.teleport(CFrame.lookAt(stand, Vector3.new(pos.X, stand.Y, pos.Z))) end
+    function caravan.teleportBarn()
+        return caravan.land(CFrame.new(CFG.BARN_POS))
     end
 
     function caravan.blocked()
@@ -15418,6 +15643,7 @@ do
         end
         local h = caravan.humanoid()
         if not h or h.Health <= 0 then return "dead" end
+        if caravan.loading() then return "cow is still loading" end
         return nil
     end
 
@@ -15513,8 +15739,8 @@ do
         return st
     end
 
-    -- Same math the client uses to place the convoy (CaravanController:_distance / _pose)
-    function caravan.routePose(st, lead)
+    -- The road of this caravan: { Points, Lengths, Length }, a point every 2 studs
+    function caravan.getRoute(st)
         local Rules, Route = caravan.Rules, caravan.Route
         if not (Rules and Route and type(st.Route) == "string") then return nil end
         local route = caravan.routes[st.Route]
@@ -15524,14 +15750,101 @@ do
             route = built
             caravan.routes[st.Route] = route
         end
-        local dist
-        if st.Phase == "OnRoad" and st.StartAt and st.Speed then
-            dist = Rules.Travelled(route, st.StartAt, st.Speed, caravan.serverNow())
-        else
-            dist = st.StopDistance or 0
-        end
-        local ok, cf = pcall(Rules.Pose, route, dist + (lead or 0))
+        return route
+    end
+
+    -- Same math the client uses to place the convoy (CaravanController:_distance / _pose)
+    function caravan.routePose(st, lead)
+        local route = caravan.getRoute(st)
+        if not route then return nil end
+        local ok, cf = pcall(caravan.Rules.Pose, route, caravan.guideDist(route, st, caravan.serverNow()) + (lead or 0))
         return ok and cf or nil
+    end
+
+    -- CARAVAN ROAD BEGIN (scripts/test_autopilot.py runs this block with stubs)
+    -- Studs along the road where the guide is at server time `at`
+    function caravan.guideDist(route, st, at)
+        if st.Phase == "OnRoad" and st.StartAt and st.Speed then
+            return caravan.Rules.Travelled(route, st.StartAt, st.Speed, at)
+        end
+        return st.StopDistance or 0
+    end
+
+    -- Where a cow at `pos` should join the road to get `goal` studs along it: point index and studs to walk.
+    -- Off-road studs count double, so it takes the road unless that is a real detour
+    function caravan.joinRoad(route, pos, goal)
+        local best, bestCost = 1, math.huge
+        for i, p in ipairs(route.Points) do
+            local cost = 2 * caravan.flatDist(pos, p) + math.abs(route.Lengths[i] - goal)
+            if cost < bestCost then best, bestCost = i, cost end
+        end
+        return best, bestCost
+    end
+
+    -- Can the cow walk there in time to scare the guide (or, once stopped, to loot)?
+    function caravan.canReach(st, from, speed)
+        local route = caravan.getRoute(st)
+        if not route then return false end
+        local onRoad, now = st.Phase == "OnRoad", caravan.serverNow()
+        local left = (onRoad and st.EndsAt or st.LootEndsAt or now) - now - (onRoad and CFG.SCARE_SECONDS or CFG.LOOT_MIN)
+        for t = 5, left, 5 do
+            local _, studs = caravan.joinRoad(route, from, caravan.guideDist(route, st, now + t))
+            if studs <= speed * t then return true end
+        end
+        return false
+    end
+    -- CARAVAN ROAD END
+
+    -- Where the walk would start: a raid, the mine and the smithy put the cow back first
+    function caravan.startPos()
+        if fieldraid.inRaid() or plr:GetAttribute("CowFieldRaidRewardRoom") then return fieldraid.CAMP_POS end
+        if autopilot.mine.running and autopilot.mine.home then return autopilot.mine.home.Position end
+        if autopilot.gear.running and autopilot.gear.home then return autopilot.gear.home.Position end
+        if fieldraid.smith.returnCF then return fieldraid.smith.returnCF.Position end
+        local r = caravan.root()
+        return r and r.Position
+    end
+
+    -- One step along the road toward `goal` studs, sprinting
+    function caravan.walkRoad(route, goal, now)
+        local r = caravan.root()
+        if not r then return end
+        local i = caravan.joinRoad(route, r.Position, goal)
+        local target = route.Points[i]
+        if caravan.flatDist(r.Position, target) <= 8 then
+            local at = route.Lengths[i]
+            target = caravan.Rules.Sample(route, at + math.clamp(goal - at, -12, 12))
+        end
+        fieldraid.travel(target, now, true)
+    end
+
+    function caravan.halt(now)
+        fieldraid.stopWalk()
+        fieldraid.setSprint(false, now)
+        fieldraid.stuckPos = nil -- standing still on purpose is not being stuck
+    end
+
+    -- Back to the farm the caravan interrupted, on foot. The raid farm finds its own way to camp. True while walking
+    function caravan.walkHome(now)
+        local r, home = caravan.root(), caravan.savedCF and caravan.savedCF.Position
+        if not r or not home or fieldraid.auto then return false end
+        caravan.homeSince = caravan.homeSince or now
+        local d = caravan.flatDist(r.Position, home)
+        if d < 6 or now - caravan.homeSince > CFG.HOME_SECONDS then return false end
+        local route = caravan.lastRoute
+        if route and d > 60 then
+            local exit, exitD = 1, math.huge -- road point nearest to home
+            for i, p in ipairs(route.Points) do
+                local off = caravan.flatDist(home, p)
+                if off < exitD then exit, exitD = i, off end
+            end
+            if caravan.flatDist(r.Position, route.Points[exit]) > 12 and exitD < d then
+                caravan.walkRoad(route, route.Lengths[exit], now)
+                return true
+            end
+        end
+        fieldraid.travel(home, now, true)
+        return true
     end
 
     function caravan.guidePos(st)
@@ -15544,13 +15857,20 @@ do
         return nil, "none"
     end
 
+    -- Wool, Dye, Crazy Coal and event items; Wheat, Apples and Pumpkins (FoodKind) are left alone
+    function caravan.isMaterial(barrel)
+        local goods = caravan.Config and caravan.Config.Goods
+        local good = goods and goods[barrel:GetAttribute("Goods")]
+        return not (good and good.FoodKind)
+    end
+
     -- Open targets exactly as CaravanController shows them to the local player
     function caravan.scanTargets()
         local barrels, crates = {}, {}
         for _, p in ipairs(CollectionService:GetTagged("CowBiteTarget")) do
             if p:IsA("BasePart") and p:GetAttribute("CowBiteTargetKind") == "CaravanBarrel"
                 and p:GetAttribute("Available") == true
-                and (tonumber(p:GetAttribute("PortionsRemaining")) or 0) > 0 then
+                and (tonumber(p:GetAttribute("PortionsRemaining")) or 0) > 0 and caravan.isMaterial(p) then
                 table.insert(barrels, p)
             end
         end
@@ -15620,7 +15940,7 @@ do
     function caravan.tryMoo(now, st)
         if now - caravan.lastMoo < CFG.MOO_INTERVAL then return end
         caravan.lastMoo = now
-        local grumpy = caravan.useGrumpy and caravan.grumpyState ~= "rejected"
+        local grumpy = caravan.grumpyState ~= "rejected"
         local ok
         if grumpy then
             ok = caravan.fire("MooRequest", "Grumpy")
@@ -15643,308 +15963,27 @@ do
         if ok then caravan.stats.moos += 1 end
     end
 
-    -- ---------- Natural movement (Humanoid MoveTo / PathfindingService, no teleports) ----------
-    function caravan.setSprint(on)
-        if caravan.sprinting == on then return end
-        caravan.sprinting = on
-        caravan.lastSprintSend = os.clock()
-        caravan.fire("SprintRequest", on)
-    end
-
-    -- Sprint while far, but walk to refill stamina between bursts: start at >= 90% of the
-    -- observed max, stop at <= 15%. Never asks at Stamina <= 0 (the game refuses it too).
-    function caravan.updateSprint(far)
-        local stamina = tonumber(plr:GetAttribute("Stamina"))
-        if not stamina then
-            caravan.setSprint(far)
-            return
-        end
-        caravan.staminaMax = math.max(caravan.staminaMax or CFG.STAMINA_MIN_MAX, stamina)
-        local frac = stamina / caravan.staminaMax
-        if caravan.sprinting and (stamina <= 0 or frac <= CFG.SPRINT_STOP) then
-            caravan.refilling = true
-        elseif frac >= CFG.SPRINT_RESUME then
-            caravan.refilling = false
-        end
-        local want = far and not caravan.refilling and stamina > 0
-        caravan.setSprint(want)
-        -- Server dropped our sprint (SprintActive false): re-send like InputController does
-        if want and plr:GetAttribute("SprintActive") == false and os.clock() - (caravan.lastSprintSend or 0) >= 0.4 then
-            caravan.lastSprintSend = os.clock()
-            caravan.fire("SprintRequest", true)
-        end
-    end
-
-    function caravan.stopWalk()
-        local h, r = caravan.humanoid(), caravan.root()
-        if h and r then pcall(function() h:MoveTo(r.Position) end) end
-        caravan.walk.waypoints, caravan.walk.lastGoal = nil, nil
-        caravan.walk.stuckPos, caravan.walk.dodgeUntil = nil, nil
-        caravan.setSprint(false)
-    end
-
-    -- Water under pos: terrain voxels around foot height (a downward ray alone missed the river
-    -- when trees / bridges / invisible parts sat above it), or a ray hit on Water material
-    local waterRay = RaycastParams.new()
-    waterRay.FilterType = Enum.RaycastFilterType.Exclude
-    function caravan.wetAt(pos)
-        local ok, wet = pcall(function()
-            local lo = Vector3.new(pos.X - 2, pos.Y - 6, pos.Z - 2)
-            local hi = Vector3.new(pos.X + 2, pos.Y + 2, pos.Z + 2)
-            local region = Region3.new(lo, hi):ExpandToGrid(4)
-            local mats, occ = workspace.Terrain:ReadVoxels(region, 4)
-            local size = mats.Size
-            for x = 1, size.X do
-                for y = 1, size.Y do
-                    for z = 1, size.Z do
-                        if mats[x][y][z] == Enum.Material.Water and occ[x][y][z] > 0.3 then return true end
-                    end
-                end
-            end
-            return false
-        end)
-        if ok and wet then return true end
-        local c = resolveCharacter()
-        waterRay.FilterDescendantsInstances = c and { c } or {}
-        local hit = workspace:Raycast(pos + Vector3.new(0, 4, 0), Vector3.new(0, -12, 0), waterRay)
-        return hit ~= nil and hit.Material == Enum.Material.Water
-    end
-
-    function caravan.swimming()
-        local h = caravan.humanoid()
-        return h ~= nil and h:GetState() == Enum.HumanoidStateType.Swimming
-    end
-
-    -- True when walking straight from a to b crosses terrain water (sampled every few studs)
-    function caravan.lineWet(a, b)
-        local flat = Vector3.new(b.X - a.X, 0, b.Z - a.Z)
-        local n = math.max(1, math.ceil(flat.Magnitude / CFG.WATER_SAMPLE))
-        for i = 1, n do
-            local t = i / n
-            if caravan.wetAt(a:Lerp(b, t)) then return true end
-        end
-        return false
-    end
-
-    -- Walk toward goal, never into water; returns flat distance to it
-    function caravan.walkTo(goal, now)
-        local h, r = caravan.humanoid(), caravan.root()
-        if not (h and r) then return math.huge end
-        local w = caravan.walk
-        local d = caravan.flatDist(r.Position, goal)
-        -- In the water: swim back to the last dry spot, then re-path from there
-        if caravan.swimming() then
-            if not w.swimSince then
-                w.swimSince = now
-                w.swims = (w.swims or 0) + 1
-                local hit = workspace:Raycast(r.Position + Vector3.new(0, 25, 0), Vector3.new(0, -60, 0), wallRaycastParams)
-                caravan.log("swim", {
-                    at = r.Position, lastDry = caravan.lastDry, state = w.state,
-                    floor = h.FloorMaterial.Name, voxelWet = caravan.wetAt(r.Position),
-                    rayHit = hit and hit.Instance or nil, rayMat = hit and hit.Material.Name or nil,
-                })
-            end
-            w.waypoints, w.lastGoal = nil, nil
-            caravan.setSprint(false)
-            h:MoveTo(caravan.lastDry or goal)
-            w.state = "swim_out"
-            caravan.logWalk(now, d)
-            return d
-        end
-        if w.swimSince then
-            w.swimSince = nil
-            w.computedAt = 0 -- fresh path from the bank
-        end
-        if h.FloorMaterial ~= Enum.Material.Air and h.FloorMaterial ~= Enum.Material.Water then
-            caravan.lastDry = r.Position
-        end
-        if caravan.unstuck(h, r, goal, d, now) then
-            caravan.logWalk(now, d)
-            return d
-        end
-        caravan.updateSprint(d > CFG.SPRINT_FAR)
-        -- Straight line only when it stays dry (checked once per goal change / second)
-        if d <= CFG.PATH_DIRECT then
-            if not w.lastGoal or (w.lastGoal - goal).Magnitude > 0.5 or now - w.lastMoveAt > 1 then
-                w.lastGoal, w.lastMoveAt = goal, now
-                w.directWet = caravan.lineWet(r.Position, goal)
-                if not w.directWet then
-                    w.waypoints = nil
-                    h:MoveTo(goal)
-                end
-            end
-            if not w.directWet then
-                w.state = "direct"
-                caravan.logWalk(now, d)
-                return d
-            end
-        end
-        if not w.waypoints or now - w.computedAt > CFG.PATH_RECOMPUTE
-            or (w.goal and (w.goal - goal).Magnitude > CFG.PATH_GOAL_SHIFT) then
-            w.computedAt, w.goal = now, goal
-            local path = PathfindingService:CreatePath({
-                AgentRadius = 2.5, AgentHeight = 5, AgentCanJump = true, WaypointSpacing = 6,
-                Costs = { Water = math.huge }, -- never route through terrain water
-            })
-            local ok = pcall(function() path:ComputeAsync(r.Position, goal) end)
-            if not caravan.enabled then return math.huge end -- toggled off while ComputeAsync yielded
-            if ok and path.Status == Enum.PathStatus.Success then
-                w.waypoints, w.idx, w.checkedIdx = path:GetWaypoints(), 2, nil
+    -- Walk up to a part of the stopped caravan. True once within reach, facing it
+    function caravan.approach(part, st, now)
+        local r = caravan.root()
+        if not r then return false end
+        local d = caravan.flatDist(r.Position, part.Position)
+        if d > CFG.ACT_REACH then
+            local route = d > 40 and caravan.getRoute(st)
+            if route then
+                caravan.walkRoad(route, st.StopDistance or 0, now)
             else
-                w.waypoints = nil
-                w.noPathWet = caravan.lineWet(r.Position, goal) -- checked once per recompute
-                caravan.log("path_fail", { to = goal, status = ok and path.Status or "error", wet = w.noPathWet })
+                fieldraid.travel(part.Position, now, true)
             end
-        end
-        local wps = w.waypoints
-        if not wps then
-            -- No path: walk straight only if that stays dry, otherwise wait for the next recompute
-            if not w.noPathWet then h:MoveTo(goal) else h:MoveTo(r.Position) end
-            w.state = w.noPathWet and "hold_nopath" or "nopath_direct"
-            caravan.logWalk(now, d)
-            return d
-        end
-        local wp = wps[w.idx]
-        while wp and w.idx < #wps and caravan.flatDist(r.Position, wp.Position) < CFG.WAYPOINT_REACH do
-            w.idx += 1
-            wp = wps[w.idx]
-        end
-        -- A waypoint over water (shore edge): skip ahead to the next dry one. Checked once per
-        -- waypoint; if the rest is wet, hold until the regular recompute instead of every step.
-        if wp and w.checkedIdx ~= w.idx then
-            local i = w.idx
-            while wps[i] and caravan.wetAt(wps[i].Position) do i += 1 end
-            if wps[i] then
-                if i ~= w.idx then w.skipped += i - w.idx end
-                w.idx = i
-                wp = wps[i]
-                w.checkedIdx = i
-            else
-                w.state = "hold_wet"
-                h:MoveTo(r.Position)
-                caravan.logWalk(now, d)
-                return d
-            end
-        end
-        if wp then
-            if wp.Action == Enum.PathWaypointAction.Jump then h.Jump = true end
-            h:MoveTo(wp.Position)
-        end
-        w.state = "path"
-        caravan.logWalk(now, d)
-        return d
-    end
-
-    -- Blocked while walking (an NPC or prop the path ignores): jump and side-step, then re-path.
-    -- Returns true while the side-step runs.
-    function caravan.unstuck(h, r, goal, d, now)
-        local w = caravan.walk
-        if w.dodgeUntil then
-            if now < w.dodgeUntil then
-                h:MoveTo(w.dodgeTo)
-                return true
-            end
-            w.dodgeUntil, w.computedAt, w.lastGoal, w.waypoints = nil, 0, nil, nil
-        end
-        local walking = w.state == "path" or w.state == "direct" or w.state == "nopath_direct"
-        -- Fresh window after a pause (scaring, blocked, holds): standing still there is intended
-        if not walking or d <= CFG.WAYPOINT_REACH * 2 or now - (w.lastCall or 0) > 0.5
-            or not w.stuckPos or (r.Position - w.stuckPos).Magnitude > CFG.STUCK_MOVE then
-            w.stuckPos, w.stuckAt, w.lastCall = r.Position, now, now
+            caravan.reface = true
             return false
         end
-        w.lastCall = now
-        if now - w.stuckAt < CFG.STUCK_TIME then return false end
-        local fwd = Vector3.new(goal.X - r.Position.X, 0, goal.Z - r.Position.Z)
-        if fwd.Magnitude < 0.1 then fwd = r.CFrame.LookVector end
-        w.stucks = (w.stucks or 0) + 1
-        local side = Vector3.new(-fwd.Z, 0, fwd.X).Unit * CFG.STUCK_SIDESTEP * (w.stucks % 2 == 0 and -1 or 1)
-        local to = r.Position + side
-        if caravan.wetAt(to) then to = r.Position - side end
-        w.dodgeTo, w.dodgeUntil, w.stuckPos = to, now + CFG.STUCK_DODGE, nil
-        h.Jump = true
-        h:MoveTo(to)
-        w.state = "unstuck"
-        caravan.log("stuck", { at = r.Position, to = to, dist = d, count = w.stucks })
+        caravan.halt(now)
+        if caravan.reface then
+            fieldraid.face(part.Position)
+            caravan.reface = false
+        end
         return true
-    end
-
-    -- Natural-mode diagnostics every 5 s: how it walks, sprint and stamina
-    function caravan.logWalk(now, d)
-        local w = caravan.walk
-        if not caravan.debug or now - (w.lastLog or 0) < CFG.FEAR_LOG_INTERVAL then return end
-        w.lastLog = now
-        local r = caravan.root()
-        caravan.log("walk", {
-            state = w.state, dist = d, sprint = caravan.sprinting, refilling = caravan.refilling,
-            stamina = plr:GetAttribute("Stamina"), staminaMax = caravan.staminaMax,
-            sprintActive = plr:GetAttribute("SprintActive"), skipped = w.skipped, lead = caravan.interceptLead, swims = w.swims, stucks = w.stucks,
-            wps = w.waypoints and #w.waypoints or 0, idx = w.idx,
-            inWater = r and caravan.wetAt(r.Position) or nil,
-        })
-    end
-
-    -- Natural-mode goal fix-up: a goal on water falls back to `alt` (or nil when both are wet)
-    function caravan.dryGoal(goal, alt)
-        if goal and not caravan.wetAt(goal) then return goal end
-        if alt and not caravan.wetAt(alt) then return alt end
-        return nil
-    end
-
-    -- Get within reach of a part: teleport mode stands there facing it, natural mode walks there
-    function caravan.approach(part, now)
-        if not caravan.natural then
-            local r = caravan.root()
-            if caravan.reface or not r or caravan.flatDist(r.Position, part.Position) > CFG.ACT_REACH
-                or math.abs(r.Position.Y - part.Position.Y) > 6 then
-                caravan.standAt(part.Position, CFG.TARGET_OFFSET)
-                caravan.reface = false
-            end
-            return true
-        end
-        local goal = caravan.dryGoal(caravan.standPoint(part.Position, CFG.TARGET_OFFSET), part.Position)
-        if not goal then return false end
-        caravan.walkTo(goal, now)
-        local r = caravan.root()
-        return r ~= nil and caravan.flatDist(r.Position, part.Position) <= CFG.ACT_REACH
-    end
-
-    -- Natural mode, OnRoad: beside the guide, or, when far, the nearest route point ahead that
-    -- the cow reaches before the caravan does (walk time <= caravan time). A fixed lead ahead
-    -- chased a point running away on routes that bend away from the cow.
-    function caravan.scareGoal(st, gp)
-        local r = caravan.root()
-        local far = r and caravan.flatDist(r.Position, gp) or 0
-        if far > CFG.PATH_DIRECT and st.Speed and st.Speed > 0 then
-            local h = caravan.humanoid()
-            local cowSpeed = math.max(CFG.INTERCEPT_SPEED, h and h.WalkSpeed or 0)
-            -- Keep the previous target while it is still reachable: a flipping target re-paths
-            -- across rivers
-            -- The same route point: its lead shrinks as the caravan drives toward it
-            local prev = caravan.interceptLead
-            if prev and prev > 0 and caravan.interceptAt then
-                local lead = prev - st.Speed * (os.clock() - caravan.interceptAt)
-                local cf = lead > 0 and caravan.routePose(st, lead)
-                if cf and caravan.flatDist(r.Position, cf.Position) * CFG.INTERCEPT_DETOUR / cowSpeed <= lead / st.Speed then
-                    return cf.Position
-                end
-            end
-            for lead = CFG.INTERCEPT_STEP, CFG.INTERCEPT_MAX, CFG.INTERCEPT_STEP do
-                local cf = caravan.routePose(st, lead)
-                if not cf then break end
-                local walk = caravan.flatDist(r.Position, cf.Position) * CFG.INTERCEPT_DETOUR / cowSpeed
-                if walk <= lead / st.Speed then
-                    caravan.interceptLead, caravan.interceptAt = lead, os.clock()
-                    return cf.Position
-                end
-            end
-            caravan.interceptLead = 0 -- no point ahead in time: close in on the guide itself
-            return gp
-        end
-        caravan.interceptLead = nil
-        local cf = caravan.routePose(st, 1)
-        if not cf then return gp end
-        return gp + cf.RightVector * CFG.GUIDE_OFFSET + cf.LookVector
     end
 
     -- ---------- Held kick: "Hold" once (Target = crate model), "Keep" every 0.4 s, "Release" ----------
@@ -16041,24 +16080,19 @@ do
         if dodge.isDodging or dodge.isUnderground then pcall(dodge.cleanup) end
         aerial.active = false
         local r, h = caravan.root(), caravan.humanoid()
-        if r then pcall(function() r.Anchored = false end) end -- Manatite / Mithril anchor the root
+        if r then pcall(function() r.Anchored = false end) end -- an interrupted farm may have left it anchored
         if h then pcall(function() h:Move(Vector3.zero, false) end) end
         caravan.savedCF = r and r.CFrame
-        -- Natural mode walks from the barn: from the old spot the path could lead into the river
-        if caravan.natural then caravan.teleportBarn() end
-        caravan.log("takeover", { natural = caravan.natural })
+        caravan.log("takeover")
     end
 
-    -- Back where the event started; the paused farms resume from there
     function caravan.handback(why)
         caravan.releaseKick("handback")
-        if caravan.natural then caravan.stopWalk() end
-        -- Natural mode walked back to the barn; both modes then return to the start spot
-        if caravan.savedCF then caravan.teleport(caravan.savedCF) end
-        caravan.setSprint(false)
-        caravan.savedCF, caravan.returningSince, caravan.barrelLock = nil, nil, nil
+        caravan.halt(os.clock())
+        caravan.savedCF, caravan.barrelLock, caravan.homeSince = nil, nil, nil
         farm.lastStuckCheckPos, farm.lastStuckCheckTime, farm.currentTargetNode = nil, 0, nil
         caravan.active = false
+        autopilot.release("caravan")
         caravan.log("handback", { why = why })
     end
 
@@ -16075,63 +16109,70 @@ do
             return
         end
         local r = caravan.root()
-        if caravan.natural then
-            local goal = caravan.dryGoal(caravan.scareGoal(st, pos), pos)
-            if goal then caravan.walkTo(goal, now) else caravan.stopWalk() end
-            if r and caravan.flatDist(r.Position, pos) <= CFG.SCARE_RADIUS then caravan.tryMoo(now, st) end
+        if not r then return end
+        local d, route = caravan.flatDist(r.Position, pos), caravan.getRoute(st)
+        if d > 12 and route then
+            caravan.walkRoad(route, caravan.guideDist(route, st, caravan.serverNow()), now)
         else
-            caravan.standAt(pos, CFG.GUIDE_OFFSET)
-            r = caravan.root()
-            caravan.tryMoo(now, r and caravan.flatDist(r.Position, pos) <= CFG.SCARE_RADIUS and st or nil)
+            -- Beside him: walk with the caravan, a little ahead of the guide
+            local cf = caravan.routePose(st)
+            fieldraid.setSprint(false, now)
+            fieldraid.stuckPos = nil
+            fieldraid.moveGoal(pos + (cf and cf.LookVector * CFG.GUIDE_LEAD or Vector3.zero), now)
         end
-        caravan.status = string.format("Scaring (%s%s) · fear %d/%d · %s",
-            src, caravan.natural and ", walking" or "", math.floor(st.Fear or 0), st.Goal,
-            r and string.format("%.0f studs", caravan.flatDist(r.Position, pos)) or "?")
+        if d <= CFG.SCARE_RADIUS then caravan.tryMoo(now, st) end
+        caravan.status = string.format("%s (%s) · fear %d/%d · %.0f studs",
+            d <= CFG.SCARE_RADIUS and "Scaring" or "Walking to the caravan", src, math.floor(st.Fear or 0), st.Goal, d)
         if now - caravan.lastFearLog >= CFG.FEAR_LOG_INTERVAL then
             caravan.lastFearLog = now
-            caravan.log("fear", { fear = st.Fear, goal = st.Goal, src = src, dist = r and (r.Position - pos).Magnitude })
+            caravan.log("fear", { fear = st.Fear, goal = st.Goal, src = src, dist = d, at = r.Position })
         end
     end
 
+    -- The target already being worked on while it is still open, else the closest one
+    function caravan.nearest(list, current)
+        if current and current.Parent and table.find(list, current) then return current end
+        local r, best, bestD = caravan.root(), nil, math.huge
+        for _, part in ipairs(list) do
+            local d = r and part.Parent and caravan.flatDist(r.Position, part.Position) or math.huge
+            if d < bestD then best, bestD = part, d end
+        end
+        return best
+    end
+
     function caravan.lootStep(st, now)
+        -- A farmer is hitting the cow: moos scare farmers off (CaravanConfig.Intimidation.FarmerGoal)
+        if now - (caravan.stunnedAt or -math.huge) < 8 then caravan.tryMoo(now) end
         if now - caravan.lastScan >= CFG.TARGET_SCAN then
             caravan.lastScan = now
             caravan.scanTargets()
         end
-        local crate = caravan.crates[1]
-        if crate and crate.Parent then
-            local why = caravan.approach(crate, now) and caravan.holdKick(crate, now) or "walking"
-            if why ~= "no_hind_strength" then -- can't kick without HindStrength: graze instead
-                caravan.status = string.format("Kicking crates · %d left · %s", #caravan.crates, why)
-                return
-            end
-        end
-        caravan.releaseKick("no_crate")
-        if not caravan.grazeBarrels then
-            caravan.status = "Crates done · barrel looting off"
+        -- Can't kick without HindStrength: graze instead
+        local crate = (tonumber(plr:GetAttribute("CowUpgrade_HindStrength")) or 0) >= 1
+            and caravan.nearest(caravan.crates, caravan.hold and caravan.hold.part)
+        if crate then
+            local why = caravan.approach(crate, st, now) and caravan.holdKick(crate, now) or "walking"
+            caravan.status = string.format("Kicking crates · %d left · %s", #caravan.crates, why)
             return
         end
+        caravan.releaseKick("no_crate")
         -- One barrel at a time until it empties (rotating between barrels just hits ChewCooldown)
-        local lock = caravan.barrelLock
-        if not (lock and lock.Parent and table.find(caravan.barrels, lock)) then
-            lock = nil
-            local r = caravan.root()
-            local bestD = math.huge
-            for _, b in ipairs(caravan.barrels) do
-                local d = r and caravan.flatDist(r.Position, b.Position) or 0
-                if b.Parent and d < bestD then lock, bestD = b, d end
-            end
-            caravan.barrelLock = lock
-        end
+        local lock = caravan.nearest(caravan.barrels, caravan.barrelLock)
+        caravan.barrelLock = lock
         if not lock then
-            caravan.status = "Looted · waiting for caravan to leave"
+            caravan.halt(now)
+            caravan.status = "Looted"
+            -- Only food left: done with this caravan. The cargo can take a moment to show up after the stop
+            if caravan.serverNow() - (st.StoppedAt or 0) > 5 and plr:GetAttribute("CowCrateRevealOpen") ~= true then
+                caravan.doneEvent = st.EventId
+            end
             return
         end
         local nodeId = lock:GetAttribute("CowBiteTargetId") or lock:GetAttribute("NodeId")
-        if caravan.approach(lock, now) and type(nodeId) == "string" and chomp.fireBarrel(nodeId, lock, now) then
+        if caravan.approach(lock, st, now) and type(nodeId) == "string" and chomp.fireBarrel(nodeId, lock, now) then
             caravan.stats.bites += 1
         end
-        caravan.status = string.format("Grazing barrels · %d left · %ds", #caravan.barrels,
+        caravan.status = string.format("Collecting %s · %d barrels left · %ds", tostring(lock:GetAttribute("DisplayName")), #caravan.barrels,
             math.max(0, math.floor((st.LootEndsAt or 0) - caravan.serverNow())))
     end
 
@@ -16158,47 +16199,70 @@ do
             caravan.status = "Off"
             return
         end
+        if autopilot.enabled and autopilot.gear.due == autopilot.gear.ARMOR then
+            if caravan.active then caravan.handback("armor") end
+            caravan.status = "Waiting: " .. autopilot.gear.ARMOR .. " goes first"
+            return
+        end
         if caravan.active then caravan.closeReveal(now) end
-        local live = st and st.Active
+        local live = st and st.Active and st.EventId ~= caravan.doneEvent
+        if live and now - (caravan.lastReach or 0) > 2 then
+            caravan.lastReach = now
+            local from = caravan.startPos()
+            caravan.reachable = from ~= nil and caravan.canReach(st, from, tonumber(plr:GetAttribute("WalkSpeed")) or 16)
+        end
+        caravan.live = live == true and (caravan.active or caravan.reachable == true)
         if not live then
             if not caravan.active then
-                caravan.status = "Waiting for caravan"
+                caravan.status = st and st.Active and "Caravan looted" or "Waiting for caravan"
                 return
             end
-            -- Natural mode walks back to the barn first; the farms stay paused until it arrives
-            if caravan.natural and caravan.savedCF then
-                caravan.returningSince = caravan.returningSince or now
-                local d = caravan.walkTo(CFG.BARN_POS, now)
-                if d > 4 and now - caravan.returningSince <= CFG.RETURN_TIMEOUT then
-                    caravan.status = string.format("Walking back · %.0f studs", d)
-                    return
-                end
-            end
-            caravan.handback(caravan.returningSince and now - caravan.returningSince > CFG.RETURN_TIMEOUT and "walk_back_timeout" or "caravan_left")
+            local why = caravan.blocked()
+            if why then caravan.status = "Paused: " .. why return end
+            if caravan.walkHome(now) then caravan.status = "Walking back" return end
+            caravan.handback(st and st.Active and "looted" or "caravan_left")
             caravan.status = "Waiting for caravan"
             return
         end
         if not caravan.active then
+            if not caravan.live then
+                caravan.status = "Caravan " .. tostring(phase) .. " · too far to walk there in time"
+                return
+            end
+            if autopilot.active then
+                caravan.status = "Waiting for the rebirth"
+                return
+            end
             if caravan.raftBusy() then
                 caravan.status = "Caravan " .. tostring(phase) .. " · waiting for the raft voyage"
                 return
             end
+            if fieldraid.inRaid() then
+                fieldraid.leaveNow()
+                caravan.status = "Leaving the field raid for the caravan"
+                return
+            end
+            if plr:GetAttribute("CowFieldRaidRewardRoom") then
+                caravan.status = "Caravan " .. tostring(phase) .. " · waiting for the harvest meadow"
+                return
+            end
+            if not autopilot.claim("caravan") then
+                caravan.status = "Caravan " .. tostring(phase) .. " · waiting for " .. tostring(autopilot.holder()) .. " to finish"
+                return
+            end
             caravan.takeover()
         end
-        caravan.returningSince = nil
         local why = caravan.blocked()
         if why then
             caravan.releaseKick("blocked")
-            if caravan.natural then caravan.stopWalk() end
+            if why ~= "bot check" then caravan.halt(now) end
+            if why == "CowStunned" then caravan.stunnedAt = now end
             caravan.status = "Paused: " .. why
             return
         end
+        caravan.lastRoute = caravan.getRoute(st)
         if phase == "OnRoad" then
-            if caravan.lootOnly then
-                caravan.status = "OnRoad · loot only, waiting"
-            else
-                caravan.scareStep(st, now)
-            end
+            caravan.scareStep(st, now)
         elseif phase == "Stopped" then
             caravan.lootStep(st, now)
         end
@@ -16248,26 +16312,6 @@ do
         end,
     })
 
-    ui.optionDropdown(CaravanTab, "Caravan Options", "Dropdown_CaravanOptions", {
-        { label = "Natural Mode", default = false, fn = function(Value)
-            local on = Value == true
-            if on ~= caravan.natural and caravan.active then
-                -- Switching mid-event: stop walking or keep the teleport-mode return point
-                if not on then caravan.stopWalk() end
-            end
-            caravan.natural = on
-        end },
-        { label = "Grumpy Moo", default = true, fn = function(Value)
-            caravan.useGrumpy = Value == true
-            if caravan.useGrumpy then caravan.grumpyState, caravan.grumpyMisses, caravan.grumpyUnanswered = "unknown", 0, 0 end
-        end },
-        { label = "Loot Barrels", default = true, fn = function(Value)
-            caravan.grazeBarrels = Value == true
-            if not caravan.grazeBarrels then caravan.barrelLock = nil end
-        end },
-        { label = "Loot Only", default = false, fn = function(Value) caravan.lootOnly = Value == true end },
-    })
-
     -- Debug Logs dropdown (Settings) calls this
     function caravan.setDebug(Value)
         caravan.debug = Value == true
@@ -16289,8 +16333,8 @@ do
                 local s, st = caravan.stats, caravan.readState()
                 local t = string.format("Caravan: %s", caravan.status)
                 local b = string.format(
-                    "Mode: %s · Grumpy: %s · Override: %s\nPhase: %s · Kind: %s\nCaravans %d · Stopped %d\nMoos %d · Frights %d · Missed %d\nKicks %d (ok %d / rejected %d) · Crates opened %d · Skins %d\nBites %d (ok %d / rejected %d) · Loot drops %d%s",
-                    caravan.natural and "Natural (walk)" or "Teleport", caravan.useGrumpy and caravan.grumpyState or "off",
+                    "Grumpy: %s · Override: %s\nPhase: %s · Kind: %s\nCaravans %d · Stopped %d\nMoos %d · Frights %d · Missed %d\nKicks %d (ok %d / rejected %d) · Crates opened %d · Skins %d\nBites %d (ok %d / rejected %d) · Loot drops %d%s",
+                    caravan.grumpyState,
                     caravan.active and "ACTIVE" or "idle",
                     tostring(st and st.Phase or "none"), tostring(st and st.Kind or "-"),
                     s.caravans, s.stopped, s.moos, s.frights, s.missed, s.kicks, s.kickOk, s.kickBad, s.opened, s.skins,
@@ -16325,16 +16369,16 @@ local dailies = {
     furniture = true,
     fisherman = true,
     slyMoon = true,
-    fishUntilReady = true,
-    autoRaft = true,
     fishOwned = false,           -- dailies switched auto-fish on
     raftOwned = false,           -- dailies started the current voyage
-    raftStartedAt = 0,
-    raftChestDone = false,
-    raftAttempts = { day = -1, n = 0 },
-    furnitureTries = { day = -1, n = 0 },
-    MAX_RAFT_ATTEMPTS = 3,
-    RAFT_TIMEOUT = 900,
+    raftTries = 0, raftRetryAt = 0, -- a voyage without a chest: again soon, every third time after an hour
+    furnitureRetryAt = 0,
+    -- The queue must never hold the farms for good: limits per activity, and one for "nothing happens"
+    FISH_LIMIT = 900, FISH_REST = 1800, fishStartedAt = 0, fishRetryAt = 0,
+    HOLD_LIMIT = 180, HOLD_REST = 900, holdSince = 0, restUntil = 0,
+    FURNITURE_POS = Vector3.new(-1552.7, 700.9, 674.5), -- the gift chest only exists on the client near here
+    TICK_LIMIT = 480,            -- one step of the queue never takes longer: the game left a call unanswered
+    day = nil, newDay = false,   -- UTC day of the last step; a new one has started and its queue is not through yet
     paused = nil,                -- list of toggle flags dailies switched off
     interval = 60,
     status = "Idle",
@@ -16353,6 +16397,7 @@ local dailies = {
 
 -- Automation paused while the daily queue runs. Auto-dodge stays on: it is the safety net.
 dailies.PAUSABLE = {
+    { flag = "Toggle_SmithShift", on = function() return fieldraid.smith.enabled == true end },
     { flag = "Toggle_CaravanAutofarm", on = function() return caravan.enabled == true end },
     { flag = "Toggle_Rafting_AutoLoop", on = function() return rafting.autoLoop == true end },
     { flag = "Toggle_Rafting_Enabled", on = function() return rafting.enabled == true end },
@@ -16406,8 +16451,10 @@ end
 function dailies.pauseOthers()
     if dailies.paused then return end
     local paused = {}
+    dailies.holdSince = os.clock()
+    dailies.paused = paused -- set first: Autopilot must not switch the farms back on while this waits below
     -- A voyage the user started is brought home first: pulling the cow off a sailing raft has killed it before
-    if rafting.enabled and not dailies.raftOwned and rafting.isSailing then
+    if not dailies.raftOwned and rafting.onTeam() then
         dailies.setStatus("Pausing: returning current voyage to dock")
         pcall(rafting.endVoyage)
     end
@@ -16422,29 +16469,34 @@ function dailies.pauseOthers()
         local t0 = os.clock()
         while caravan.active and os.clock() - t0 < 90 do task.wait(1) end
     end
-    dailies.paused = paused
     dailies.homeCF = root and getRootCFrame(root) or nil
     dailies.savePaused()
 end
 
+-- The last cast has to land before anything else may move the cow
+function dailies.stopFishing()
+    if not dailies.fishOwned then return end
+    dailies.setFlag("Toggle_Fish", false)
+    local t0 = os.clock()
+    while plr:GetAttribute("CowFishingActive") == true and os.clock() - t0 < 15 do task.wait(0.2) end
+    dailies.fishOwned = false
+end
+
 function dailies.resumeOthers()
-    if dailies.fishOwned then
-        dailies.fishOwned = false
-        dailies.setFlag("Toggle_Fish", false)
-    end
-    if not dailies.paused then return end
+    dailies.stopFishing()
+    if not dailies.paused then autopilot.release("dailies") return end
     local list = dailies.paused
-    dailies.paused = nil
-    dailies.savePaused()
     -- Back to where the cow was when the queue took over, so resumed farms pick up in place
-    if dailies.homeCF and root then
-        setRootCFrame(dailies.homeCF, root)
-        stopCharacterVelocity()
+    if dailies.homeCF then
+        caravan.land(dailies.homeCF, 20)
         task.wait(0.3)
     end
     dailies.homeCF = nil
+    dailies.paused = nil
+    dailies.savePaused()
     -- Reverse order: farm before its sub-toggles, rafting enabled before auto-loop
     for i = #list, 1, -1 do dailies.setFlag(list[i], true) end
+    autopilot.release("dailies")
     if #list > 0 then
         safeNotify({ Title = "Dailies", Content = "Daily queue done. Resumed: " .. table.concat(list, ", "), Duration = 5 })
     end
@@ -16494,23 +16546,16 @@ function dailies.npcModel(questId)
     return preview and preview:FindFirstChild("SlyMoon")
 end
 
--- Run fn standing beside pos, then return to where the cow was
+-- Run fn standing beside pos. resumeOthers brings the cow back at the end of the queue.
 function dailies.atPos(pos, fn)
-    local r = root
-    if not (pos and r) then return false end
-    local here = getRootCFrame(r)
-    local far = here and (here.Position - pos).Magnitude > dailies.TALK_RANGE
-    if far then
-        setRootCFrame(CFrame.new(pos + Vector3.new(4, 2, 0), pos), r)
-        stopCharacterVelocity()
+    local here = root and getRootPos(root)
+    if not (pos and here) then return false end
+    if (here - pos).Magnitude > dailies.TALK_RANGE then
+        if not caravan.land(CFrame.new(pos + Vector3.new(4, 2, 0), pos + Vector3.new(0, 2, 0)), 20) then return false end
         task.wait(0.6)
     end
     fn()
     task.wait(1.2)
-    if far and here then
-        setRootCFrame(here, r)
-        stopCharacterVelocity()
-    end
     return true
 end
 
@@ -16527,11 +16572,7 @@ function dailies.furnitureChest()
     return ok and base or nil, prompt
 end
 
--- The chest's prompt is handled on the server; its reply is ClientEvent "FurnitureGiftOpened" {Ok, Day, Awards}.
--- Scripted fireproximityprompt was not acted on in testing, so each method is tried until the server answers:
--- fireproximityprompt, the prompt's own hold API, then a real E key press (what a player does).
--- ProximityPrompts (raft launch, gift chest) never show while the Roblox window is unfocused, so
--- neither scripted triggers nor key presses reach the server then
+-- Key presses don't reach the game while the Roblox window is unfocused
 function dailies.windowActive()
     local fn = isrbxactive or iswindowactive
     if type(fn) ~= "function" then return true end
@@ -16539,49 +16580,30 @@ function dailies.windowActive()
     return not ok or active ~= false
 end
 
-function dailies.openFurnitureChest(today)
-    local base, prompt = dailies.furnitureChest()
-    if not (base and prompt and prompt.Enabled) then return false end
-    if not dailies.windowActive() then
-        dailies.setStatus("Furniture chest: waiting for the Roblox window to be focused")
-        return false
-    end
-    if dailies.furnitureTries.day ~= today then dailies.furnitureTries = { day = today, n = 0 } end
-    if dailies.furnitureTries.n >= 3 then return false end
-    dailies.furnitureTries.n += 1
+-- The gift chest. The server answers with ClientEvent "FurnitureGiftOpened" {Ok, Day, Awards}, but ignores the
+-- prompt until the cow has stood there for a few seconds.
+function dailies.openFurnitureChest()
+    dailies.furnitureRetryAt = os.clock() + 600 -- a failed try must not keep the farms paused
     dailies.setStatus("Opening Furniture Store daily chest")
-
     local reply
     local ev = cowRemotes:FindFirstChild("ClientEvent")
     local conn = ev and hub.track(ev.OnClientEvent:Connect(function(name, data)
         if name == "FurnitureGiftOpened" then reply = type(data) == "table" and data or {} end
     end))
-    local function waitReply(sec)
-        local t0 = os.clock()
-        while not reply and os.clock() - t0 < sec do task.wait(0.2) end
-        return reply ~= nil
-    end
-    local hold = (prompt.HoldDuration or 0) + 0.15
-    local method
-    dailies.atPos(base.Position, function()
-        task.wait(0.8)
-        if fireproximityprompt then pcall(fireproximityprompt, prompt) end
-        if waitReply(3) then method = "fireproximityprompt" return end
-        pcall(function()
-            prompt:InputHoldBegin()
-            task.wait(hold)
-            prompt:InputHoldEnd()
-        end)
-        if waitReply(3) then method = "InputHold" return end
-        local r = root
-        if r then setRootCFrame(CFrame.new(r.Position, Vector3.new(base.Position.X, r.Position.Y, base.Position.Z)), r) end
-        sendRaftKey(Enum.KeyCode.E, hold)
-        if waitReply(3) then method = "E key" end
+    dailies.atPos(dailies.FURNITURE_POS, function()
+        local t0, firedAt = os.clock(), 0
+        while not reply and dailies.enabled and os.clock() - t0 < 25 do
+            local _, prompt = dailies.furnitureChest() -- the game's own script enables it after it streams in
+            if prompt and prompt.Enabled and fireproximityprompt and os.clock() - firedAt > 3 then
+                firedAt = os.clock()
+                pcall(fireproximityprompt, prompt)
+            end
+            task.wait(0.2)
+        end
     end)
-    hub.release(conn)
+    if conn then hub.release(conn) end
     if reply and reply.Ok ~= false then
-        dailies.furnitureTries.n = 99
-        safeNotify({ Title = "Dailies", Content = "Furniture Store daily gift opened (" .. tostring(method) .. ").", Duration = 4 })
+        safeNotify({ Title = "Dailies", Content = "Furniture Store daily gift opened.", Duration = 4 })
         return true
     end
     dailies.setStatus("Furniture chest: no server reply" .. (reply and (" (" .. tostring(reply.Message or reply.Code) .. ")") or ""))
@@ -16601,56 +16623,79 @@ function dailies.claimQuest(questId, quest)
     end
 end
 
-function dailies.raftSiteSelected()
-    pcall(rafting.ensureDynamicSites)
-    for id in pairs(dailies.RAFT_SITES) do
-        local site = rafting.sitesById and rafting.sitesById[id]
-        if site and rafting.isSiteSelected(site) then return true end
+-- DAILIES QUEST BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- A quest the profile still has from an older day is over: the server gives out the new one when asked
+function dailies.quest(q, today)
+    if type(q) ~= "table" then return nil end
+    if (tonumber(q.Day) or today) < today then return { Day = today, State = "Available" } end
+    return q
+end
+
+function dailies.canRaft(profile, rq)
+    local rafts = profile.Rafting
+    return dailies.slyMoon and rq ~= nil and rq.State == "Active" and os.clock() >= dailies.raftRetryAt
+        and type(rafts) == "table" and type(rafts.Raft) == "table" -- no boat: Autopilot builds one first
+end
+
+-- Anything for the queue to do right now?
+function dailies.hasWork(snap, today)
+    local p = snap.Profile or {}
+    local dr = type(p.DailyRewards) == "table" and p.DailyRewards or {}
+    local fq, rq = dailies.quest(p.FishermanDailyQuest, today), dailies.quest(p.RaftingDailyQuest, today)
+    local function quick(q) return q ~= nil and (q.State == "Available" or q.State == "Ready") end
+    if dailies.raftOwned or dailies.fishOwned then return true end
+    if dailies.gift and type(snap.DailyRewardOffer) == "table" and not snap.DailyRewardOffer.Starter then return true end
+    if dailies.cookie and dr.CookiePending then return true end
+    if dailies.furniture and (tonumber(dr.LastFurnitureGiftDay) or today) < today
+        and os.clock() >= dailies.furnitureRetryAt then return true end
+    if dailies.fisherman and p.FishermanQuestStage == "Completed" then
+        if quick(fq) then return true end
+        if fq and fq.State == "Active" and os.clock() >= dailies.fishRetryAt then return true end
     end
-    return false
+    if dailies.slyMoon and quick(rq) then return true end
+    return dailies.canRaft(p, rq)
 end
 
-function dailies.raftAttemptsLeft(day)
-    if dailies.raftAttempts.day ~= day then dailies.raftAttempts = { day = day, n = 0 } end
-    return dailies.raftAttempts.n < dailies.MAX_RAFT_ATTEMPTS
+function dailies.today()
+    return math.floor(workspace:GetServerTimeNow() / 86400)
 end
 
--- Server session still open: snapshots keep coming while the raft exists. An owned voyage counts as live
--- through the walk to the launch and boarding (no session snapshots yet), unless it already returned.
-dailies.BOARD_GRACE = 90
-function dailies.voyageLive()
-    if rafting.isSailing == true then return true end
-    if plr:GetAttribute("CowRaftingTeam") ~= nil then return true end
-    if rafting.lastSessionSnapAt ~= nil and os.clock() - rafting.lastSessionSnapAt < 6 then return true end
-    return dailies.raftOwned and not dailies.raftChestDone
-        and os.clock() - dailies.raftStartedAt < dailies.BOARD_GRACE
+-- Midnight UTC: whatever was put off yesterday starts fresh, and the quest boards are asked for today's quests
+function dailies.checkDay()
+    local today = dailies.today()
+    if dailies.day ~= nil and today > dailies.day then
+        dailies.newDay = true
+        dailies.restUntil, dailies.furnitureRetryAt, dailies.fishRetryAt = 0, 0, 0
+        dailies.raftTries, dailies.raftRetryAt = 0, 0
+        for _, remote in pairs(dailies.QUEST_REMOTES) do dailies.fire(remote, "DailyStatus") end
+    end
+    dailies.day = today
+    return today
 end
 
-function dailies.stopOwnedVoyage(reason)
-    rafting.onChestLooted = nil
-    if dailies.voyageLive() then pcall(rafting.endVoyage) end
-    pcall(rafting.stopSteeringLoop)
-    rafting.enabled = false
-    dailies.raftOwned = false
-    if reason then dailies.setStatus("Sly Moon voyage: " .. reason) end
+-- Autopilot: does the queue want the cow next?
+function dailies.waiting()
+    if not dailies.enabled or dailies.paused or os.clock() < dailies.restUntil then return false end
+    local snap = cosmetics.getProfile() and dailies.snapshot()
+    return snap ~= nil and snap ~= false and dailies.hasWork(snap, dailies.today())
 end
+-- DAILIES QUEST END
 
-function dailies.startOwnedVoyage(day)
-    dailies.raftAttempts.n += 1
+-- One Level 2-4 chest, then straight home
+function dailies.startOwnedVoyage()
     dailies.raftOwned = true
-    dailies.raftChestDone = false
-    dailies.raftStartedAt = os.clock()
-    rafting.autoLoop = false
-    -- One qualifying chest, then straight back to dock
-    rafting.onChestLooted = function(siteId)
-        if dailies.raftOwned and dailies.RAFT_SITES[siteId] and not dailies.raftChestDone then
-            dailies.raftChestDone = true
-            dailies.setStatus("Sly Moon voyage: chest at " .. siteId .. ", returning to dock")
-            task.spawn(rafting.endVoyage)
-        end
-    end
-    dailies.setStatus(string.format("Sly Moon voyage %d/%d: starting", dailies.raftAttempts.n, dailies.MAX_RAFT_ATTEMPTS))
-    task.spawn(rafting.startVoyage)
+    dailies.setStatus("Sly Moon voyage: starting")
+    hub.spawn(function()
+        local ok, sailed, why, chests = pcall(rafting.runVoyage, {
+            sites = dailies.RAFT_SITES, oneChest = true,
+            alive = function() return dailies.enabled and dailies.raftOwned end,
+        })
+        -- A chest completes the quest; if it is still active after this, try again
+        dailies.raftTries += 1
+        dailies.raftRetryAt = os.clock() + (dailies.raftTries % 3 == 0 and 3600 or (chests or 0) > 0 and 5 or 20)
+        dailies.raftOwned = false
+        dailies.setStatus("Sly Moon voyage: " .. tostring(ok and why or sailed))
+    end)
 end
 
 -- Returns true while a long activity (owned voyage / fishing) still has to run.
@@ -16681,55 +16726,29 @@ function dailies.questOrder(fq, rq)
 end
 
 function dailies.questActivity(profile, fq, rq)
-    if dailies.raftOwned then
-        local elapsed = os.clock() - dailies.raftStartedAt
-        if type(rq) == "table" and rq.State ~= "Active" then
-            if dailies.voyageLive() then return true end
-            dailies.stopOwnedVoyage("done")
-        elseif elapsed > dailies.RAFT_TIMEOUT then
-            dailies.stopOwnedVoyage("timed out")
-        elseif not dailies.voyageLive() then
-            dailies.stopOwnedVoyage("ended before a Lv2-4 chest")
-        else
-            return true
-        end
+    if dailies.raftOwned then return true end
+    local canRaft = dailies.canRaft(profile, rq)
+    if dailies.fishOwned and os.clock() - dailies.fishStartedAt > dailies.FISH_LIMIT then
+        dailies.fishRetryAt = os.clock() + dailies.FISH_REST
     end
-
-    local wantRaft = dailies.slyMoon and dailies.autoRaft and type(rq) == "table" and rq.State == "Active"
-    if wantRaft and not dailies.windowActive() then
-        dailies.setStatus("Sly Moon voyage: waiting for the Roblox window to be focused")
-        wantRaft = false
-    end
-    local canRaft = wantRaft and dailies.raftSiteSelected() and dailies.raftAttemptsLeft(rq.Day)
-    local wantFish = dailies.fisherman and dailies.fishUntilReady and type(fq) == "table" and fq.State == "Active"
+    local wantFish = dailies.fisherman and os.clock() >= dailies.fishRetryAt
+        and type(fq) == "table" and fq.State == "Active"
 
     for _, id in ipairs(dailies.questOrder(fq, rq)) do
         if id == "SlyMoon" and canRaft then
-            if dailies.fishOwned then
-                dailies.fishOwned = false
-                dailies.setFlag("Toggle_Fish", false)
-            end
-            dailies.startOwnedVoyage(rq.Day)
+            dailies.stopFishing()
+            dailies.startOwnedVoyage()
             return true
         elseif id == "Fisherman" and wantFish then
             dailies.goFishingSpot()
-            if not farm.autoFish then
-                dailies.fishOwned = true
-                dailies.setFlag("Toggle_Fish", true)
-            end
+            if not dailies.fishOwned then dailies.fishOwned, dailies.fishStartedAt = true, os.clock() end
+            if not farm.autoFish then dailies.setFlag("Toggle_Fish", true) end
             dailies.setStatus(string.format("Fishing for daily: %s >= %.1f cm", tostring(fq.FishId), tonumber(fq.TargetSize) or 0))
             return true
         end
     end
-    if dailies.fishOwned then
-        dailies.fishOwned = false
-        dailies.setFlag("Toggle_Fish", false)
-    end
+    dailies.stopFishing()
 
-    if wantRaft then
-        dailies.setStatus(dailies.raftSiteSelected() and "Sly Moon daily: out of voyage attempts today"
-            or "Sly Moon daily: select a Lv2-4 site in Fjord Rafting")
-    end
     return false
 end
 
@@ -16746,54 +16765,54 @@ function dailies.goFishingSpot()
             if d < bestD then best, bestD = pos, d end
         end
     end
-    if best and bestD > 40 * 40 then
-        setRootCFrame(CFrame.new(best + Vector3.new(0, 4, 8), best), r)
-        stopCharacterVelocity()
-    end
-end
-
--- Anything for the queue to do right now?
-function dailies.hasWork(snap, today)
-    local p = snap.Profile or {}
-    local dr = type(p.DailyRewards) == "table" and p.DailyRewards or {}
-    local fq, rq = p.FishermanDailyQuest, p.RaftingDailyQuest
-    local function quick(q) return type(q) == "table" and (q.State == "Available" or q.State == "Ready") end
-    if dailies.raftOwned or dailies.fishOwned then return true end
-    if dailies.gift and type(snap.DailyRewardOffer) == "table" and not snap.DailyRewardOffer.Starter then return true end
-    if dailies.cookie and dr.CookiePending then return true end
-    -- Prompt-driven steps only count while the window is focused, so an unfocused AFK client keeps farming
-    local focused = dailies.windowActive()
-    if focused and dailies.furniture and (tonumber(dr.LastFurnitureGiftDay) or today) < today
-        and not (dailies.furnitureTries.day == today and dailies.furnitureTries.n >= 3) then return true end
-    if dailies.fisherman and p.FishermanQuestStage == "Completed" then
-        if quick(fq) then return true end
-        if dailies.fishUntilReady and type(fq) == "table" and fq.State == "Active" then return true end
-    end
-    if dailies.slyMoon then
-        if quick(rq) then return true end
-        if focused and dailies.autoRaft and type(rq) == "table" and rq.State == "Active"
-            and dailies.raftAttemptsLeft(rq.Day) and dailies.raftSiteSelected() then return true end
-    end
-    return false
+    if best and bestD > 40 * 40 then caravan.land(CFrame.new(best + Vector3.new(0, 4, 8), best), 20) end
 end
 
 function dailies.tick()
     if not dailies.enabled then return end
+    local today = dailies.checkDay()
     if _G.CowHubBake and _G.CowHubBake.running then
         dailies.setStatus("Deferred: waiting for Auto Bakehouse to finish")
+        return
+    end
+    -- Autopilot ends each raid by itself; pulling the cow out of one would lose the bag
+    -- Caravan, rebirth and Blacksmith shift go first, unless the queue already has the cow
+    local function mustWait()
+        if not autopilot.enabled then return false end
+        local holder, first = autopilot.holder(), autopilot.nextUp()
+        return holder ~= "dailies" and (holder ~= nil or (first ~= nil and first ~= autopilot.DAILIES))
+    end
+    dailies.deferred = mustWait()
+    if os.clock() < dailies.restUntil then return end
+    if dailies.deferred then
+        dailies.setStatus("Waiting: " .. tostring(autopilot.holder() or autopilot.nextUp()) .. " goes first")
         return
     end
     local snap = dailies.snapshot()
     if not dailies.enabled then return end
     if not snap then dailies.setStatus("Snapshot unavailable") return end
-    local today = math.floor(workspace:GetServerTimeNow() / 86400)
 
     if not dailies.hasWork(snap, today) then
+        dailies.newDay = false
         dailies.resumeOthers()
         local p = snap.Profile or {}
-        local fq, rq = p.FishermanDailyQuest, p.RaftingDailyQuest
+        local fq, rq = dailies.quest(p.FishermanDailyQuest, today), dailies.quest(p.RaftingDailyQuest, today)
         dailies.setStatus(string.format("Queue idle | Fisherman %s | Sly Moon %s | %s",
             type(fq) == "table" and fq.State or "?", type(rq) == "table" and rq.State or "?", os.date("%H:%M:%S")))
+        return
+    end
+    if dailies.raftOwned or dailies.fishOwned then
+        dailies.holdSince = os.clock() -- these two have their own limits
+    elseif dailies.paused and os.clock() - dailies.holdSince > dailies.HOLD_LIMIT then
+        dailies.restUntil = os.clock() + dailies.HOLD_REST
+        local at = dailies.status
+        dailies.resumeOthers()
+        dailies.setStatus("No progress for 3 min (" .. tostring(at) .. "); farms resumed, next try in 15 min")
+        return
+    end
+    -- The snapshot above can yield: check again and claim in one step, then pause the rest
+    if mustWait() or not autopilot.claim("dailies") then
+        dailies.deferred = true
         return
     end
     dailies.pauseOthers()
@@ -16802,8 +16821,8 @@ function dailies.tick()
     if not dailies.enabled then return end
     local profile = snap.Profile or {}
     local dr = type(profile.DailyRewards) == "table" and profile.DailyRewards or {}
-    local fq, rq = profile.FishermanDailyQuest, profile.RaftingDailyQuest
-    local busyRaft = dailies.raftOwned and dailies.voyageLive()
+    local fq, rq = dailies.quest(profile.FishermanDailyQuest, today), dailies.quest(profile.RaftingDailyQuest, today)
+    local busyRaft = dailies.raftOwned
 
     -- Quick, stand-still steps (never while the owned raft is out)
     if not busyRaft then
@@ -16818,8 +16837,9 @@ function dailies.tick()
             dailies.fire("CraftRequest", { Action = save and "SaveLargeCookie" or "EatLargeCookie" })
             task.wait(1.5)
         end
-        if dailies.enabled and dailies.furniture and (tonumber(dr.LastFurnitureGiftDay) or today) < today then
-            dailies.openFurnitureChest(today)
+        if dailies.enabled and dailies.furniture and (tonumber(dr.LastFurnitureGiftDay) or today) < today
+            and os.clock() >= dailies.furnitureRetryAt then
+            dailies.openFurnitureChest()
         end
         for _, id in ipairs(dailies.questOrder(fq, rq)) do
             if not dailies.enabled then break end
@@ -16836,8 +16856,9 @@ function dailies.tick()
     local fresh = dailies.snapshot()
     if not dailies.enabled then return end
     local fp = fresh and fresh.Profile or profile
-    local busy = dailies.questActivity(fp, fp.FishermanDailyQuest, fp.RaftingDailyQuest)
+    local busy = dailies.questActivity(fp, dailies.quest(fp.FishermanDailyQuest, today), dailies.quest(fp.RaftingDailyQuest, today))
     if not busy and fresh and not dailies.hasWork(fresh, today) then
+        dailies.newDay = false
         dailies.resumeOthers()
         dailies.setStatus("Daily queue done | " .. os.date("%H:%M:%S"))
     end
@@ -16854,10 +16875,11 @@ function dailies.stop()
     dailies.enabled = false
     _G.CowHubDailiesToken = nil
     dailies.running = false
-    if dailies.raftOwned then pcall(dailies.stopOwnedVoyage, "stopped") end
-    if not (_G.CowHubBake and _G.CowHubBake.running) then
-        pcall(dailies.resumeOthers)
-    end
+    dailies.raftOwned = false -- the voyage goes home by itself
+    task.spawn(function()
+        while rafting.voyage and not dailies.enabled do task.wait(0.5) end -- the farms come back once the cow is off the raft
+        if not dailies.enabled and not (_G.CowHubBake and _G.CowHubBake.running) then pcall(dailies.resumeOthers) end
+    end)
     dailies.setStatus("Idle")
 end
 
@@ -16869,17 +16891,33 @@ function dailies.start()
     _G.CowHubDailiesToken = token
     hub.spawn(function()
         while dailies.alive(token) do
-            local ok, err = pcall(dailies.tick)
-            if not ok then dailies.setStatus("Error: " .. tostring(err)) end
+            -- In its own thread: some game calls are never answered, and that must not hold the cow for good
+            local ok, err
+            local t0 = os.clock()
+            local step = task.spawn(function() ok, err = pcall(dailies.tick) end)
+            while ok == nil and dailies.alive(token) and os.clock() - t0 < dailies.TICK_LIMIT do task.wait(0.1) end
+            if ok == nil then
+                pcall(task.cancel, step)
+                local at = dailies.status
+                dailies.restUntil = os.clock() + dailies.HOLD_REST
+                if dailies.alive(token) then pcall(dailies.resumeOthers) end
+                dailies.setStatus("A step hung (" .. tostring(at) .. "); farms resumed, next try in 15 min")
+            elseif not ok then
+                dailies.restUntil = os.clock() + dailies.HOLD_REST -- Autopilot would wait for the queue otherwise
+                pcall(dailies.resumeOthers)
+                dailies.setStatus("Error: " .. tostring(err))
+            end
             -- Poll faster while an activity runs so the voyage / fishing stop promptly
-            local wait = (dailies.raftOwned or dailies.fishOwned) and 10 or dailies.interval
+            -- and take the short gap between two raids
+            local wait = dailies.deferred and 1 or (dailies.raftOwned or dailies.fishOwned) and 10
+                or dailies.paused and 5 or dailies.interval
             local t = 0
-            while t < wait and dailies.alive(token) do
+            while t < wait and dailies.alive(token) and dailies.today() == (dailies.day or dailies.today()) do
                 t += task.wait(1)
             end
         end
         if _G.CowHubDailiesToken == token then
-            if dailies.raftOwned then pcall(dailies.stopOwnedVoyage, "stopped") end
+            dailies.raftOwned = false
             if not (_G.CowHubBake and _G.CowHubBake.running) then
                 pcall(dailies.resumeOthers)
             end
@@ -16904,7 +16942,6 @@ local luckyCrates = {
     statusCard = nil,
     OPEN_DELAY = 1.5,            -- game: 0.5 s action cooldown, up to 3 s for the result
     CRATES = {
-        { label = "Halloween Crate", id = "HalloweenCrate", action = "OpenHalloweenCrate" },
         { label = "Blacksmith Crate", id = "BlacksmithCrate", action = "OpenBlacksmithCrate" },
         { label = "Sly Moon Box", id = "SlyMoonRewardBox", action = "OpenSlyMoonBox" },
         { label = "Fisherman Box", id = "FishermanRewardBox", action = "OpenFishermanBox" },
@@ -17022,9 +17059,7 @@ do
         { label = "Large Cookie", default = true, fn = function(Value) dailies.cookie = Value end },
         { label = "Furniture Store Chest", default = true, fn = function(Value) dailies.furniture = Value end },
         { label = "Fisherman Daily", default = true, fn = function(Value) dailies.fisherman = Value end },
-        { label = "Auto-Fish Until Fisherman Ready", default = true, fn = function(Value) dailies.fishUntilReady = Value end },
         { label = "Sly Moon Daily", default = true, fn = function(Value) dailies.slyMoon = Value end },
-        { label = "Auto-Raft Sly Moon Daily", default = true, fn = function(Value) dailies.autoRaft = Value end },
     })
 
     DailiesTab:CreateDropdown({
@@ -17044,6 +17079,7 @@ do
             task.spawn(function()
                 local was = dailies.enabled
                 dailies.enabled = true
+                dailies.restUntil, dailies.fishRetryAt, dailies.furnitureRetryAt = 0, 0, 0
                 local ok, err = pcall(dailies.tick)
                 dailies.enabled = was
                 if not ok then dailies.setStatus("Error: " .. tostring(err)) end
@@ -17421,6 +17457,7 @@ function bake.run(token)
     end)
 
     local targetPos = tablePart.Position
+    local here = root and getRootCFrame(root)
     dailies.atPos(targetPos, function()
         task.wait(0.4)
         bake.setStatus("Opening Mixing Table...")
@@ -17555,6 +17592,7 @@ function bake.run(token)
             pcall(bake.send, "Close", bake.packet)
         end
     end)
+    if here then caravan.land(here, 20) end
 
     if conn then conn:Disconnect() end
     if bake.stock and bake.recipeDropdown and bake.recipeDropdown.Refresh then
@@ -17704,13 +17742,7 @@ do
     })
 
     ui.optionDropdown(RaidTab, "Raid Options", "Dropdown_FieldRaidOptions", {
-        { label = "Auto Start Next Raid", default = true, fn = function(Value) fieldraid.autoStart = Value end },
-        { label = "Push Deeper", default = true, fn = function(Value) fieldraid.pushDeeper = Value end },
-        { label = "Dodge Telegraphs", default = true, fn = function(Value) fieldraid.dodge = Value end },
-        { label = "Blink Dodge", default = true, fn = function(Value) fieldraid.blink = Value end },
         { label = "Dodge Assist (manual play)", default = false, fn = function(Value) fieldraid.dodgeAssist = Value end },
-        { label = "Close Chest Once Healed", default = true, fn = function(Value) fieldraid.fastChest = Value end },
-        { label = "Loot Chests", default = true, fn = function(Value) fieldraid.lootChests = Value end },
         { label = "Kill Field Ogre", default = false, fn = function(Value) fieldraid.killOgre = Value end },
         { label = "Use Supplies (luck pot at Field 8)", default = false, fn = function(Value) fieldraid.suppliesOn = Value end },
     })
@@ -17740,14 +17772,8 @@ do
         Name = "Teleport to Raid Camp",
         Callback = function()
             if not fieldraid.campTeleport() then
-                safeNotify({ Title = "Field Raid", Content = "Already in a raid or the harvest meadow.", Duration = 4, Image = 4483362458 })
+                safeNotify({ Title = "Field Raid", Content = "Not possible right now: in a raid or the harvest meadow, or the cow or the camp is still loading.", Duration = 4, Image = 4483362458 })
             end
-        end,
-    })
-    actions:CreateButton({
-        Name = "Start Solo Raid",
-        Callback = function()
-            fieldraid.fire("Solo", 1)
         end,
     })
     actions:CreateButton({
@@ -17774,9 +17800,7 @@ do
         pcall(function() fieldraid.smith.statusCard = SmithTab:CreateParagraph({ Title = "Blacksmith Shift", Content = fieldraid.smith.status }) end)
     end
 
-    local okRow, smithRow = pcall(function() return SmithTab:CreateGroup({ direction = "row" }) end)
-    if not okRow or not smithRow then smithRow = SmithTab end
-    smithRow:CreateToggle({
+    SmithTab:CreateToggle({
         Name = "Auto Blacksmith Shift",
         CurrentValue = false,
         Flag = "Toggle_SmithShift",
@@ -17785,23 +17809,1487 @@ do
             if Value then fieldraid.smithStart() else fieldraid.smithStatus("Idle") end
         end,
     })
-    smithRow:CreateToggle({
-        Name = "Teleport To Smith",
-        CurrentValue = false,
-        Flag = "Toggle_SmithTeleport",
-        Callback = function(Value) fieldraid.smith.teleport = Value end,
-    })
-
-    function fieldraid.setFlag(flag, on)
-        pcall(function() Window:Set(flag, on) end)
-    end
-
-    function fieldraid.setOption(label, on)
-        ui.setOption("Dropdown_FieldRaidOptions", label, on)
-    end
 end
 
 _G.CowHubFieldRaid = fieldraid -- debug handle (executor-side tests)
+
+-- ==========================
+-- AUTOPILOT (Plan 7.1): one loop that decides what the cow does next. Filler farm (field raid or grazing)
+-- runs until a rebirth is ready; upgrades (maxed first), aura points and Spirit Lanterns are spent on the way.
+-- Wire shapes from the decompiled client (UIController, CraftingController):
+--   PurchaseUpgradeRequest(id) · AuraRequest("Allocate", id, branch at level 3) · RebirthRequest()
+--   CraftRequest({ Action = "UseItem", ItemId = "SpiritLantern" })
+-- Requirements and upgrade costs come from the game's own Config / UpgradeConfig, never copied here.
+-- ==========================
+-- AUTOPILOT MATH BEGIN (pure; scripts/test_autopilot.py runs this block)
+-- The next upgrades to buy, cheapest first, until `held` Calories are spent, all are maxed or `limit` is reached
+function autopilot.upgradePlan(upgradeConfig, levels, held, limit)
+    local next, plan = {}, {}
+    for _, id in ipairs(upgradeConfig.Order) do next[id] = tonumber(levels[id]) or 0 end
+    while #plan < limit do
+        local best, bestCost
+        for _, id in ipairs(upgradeConfig.Order) do
+            local cost = upgradeConfig.GetCost(id, next[id])
+            if cost and (not best or cost < bestCost) then best, bestCost = id, cost end
+        end
+        if not best or bestCost > held then break end
+        table.insert(plan, best)
+        next[best] += 1
+        held -= bestCost
+    end
+    return plan
+end
+
+-- Lanterns to light now. cost(k) = requirement with k more lit; budget = Calories earned in the target time.
+-- The fewest that bring the rest of the cost within budget: none while the full price already is. When even all
+-- the owned ones can't, all of them: every one is needed anyway, and lit lanterns stay lit until the rebirth.
+function autopilot.lanternsNeeded(cost, held, budget, owned)
+    for k = 0, owned do
+        if cost(k) - held <= budget then return k end
+    end
+    return owned
+end
+
+-- Hours of farming until the rebirth is paid; nil = not known yet
+function autopilot.rebirthHours(need, held, rate)
+    if not need or not rate.perHour or rate.seconds < autopilot.WAIT_SAMPLE then return nil end
+    if held >= need then return 0 end
+    return rate.perHour > 0 and (need - held) / rate.perHour or math.huge
+end
+
+-- Too long even with every owned lantern lit: leave the rebirth until more of them turn up. Starts a bit above the
+-- target and ends at it, so an hourly rate that wobbles doesn't switch farms back and forth.
+function autopilot.tooLong(waiting, hours, target)
+    return hours ~= nil and hours > target * (waiting and 1 or 1.25)
+end
+-- AUTOPILOT MATH END
+
+function autopilot.setStatus(text)
+    if autopilot.status == text then return end
+    autopilot.status = text
+    if not autopilot.statusCard then return end
+    pcall(function()
+        if autopilot.statusCard.SetTitle then
+            autopilot.statusCard:Set(text)
+        else
+            autopilot.statusCard:Set({ Title = "Autopilot", Content = text })
+        end
+    end)
+end
+
+function autopilot.modules()
+    if not autopilot.config then
+        local shared = cowGame:FindFirstChild("Shared")
+        autopilot.config = require(shared.Config)
+        autopilot.upgradeConfig = require(shared.UpgradeConfig)
+        autopilot.auraConfig = require(shared.AuraConfig)
+    end
+    return autopilot.config, autopilot.upgradeConfig, autopilot.auraConfig
+end
+
+function autopilot.alive(token)
+    return autopilot.enabled and _G.CowHubLoaded and _G.CowHubAutopilotToken == token
+end
+
+-- False on timeout, and as soon as a human check starts: nothing may be sent or moved during one
+function autopilot.waitFor(seconds, cond)
+    local t0 = os.clock()
+    while os.clock() - t0 < seconds do
+        if farm.botCheckActive then return false end
+        if cond() then return true end
+        task.wait(0.2)
+    end
+    return false
+end
+
+function autopilot.presentation()
+    local store = cosmetics.profileStore
+    local ok, state = pcall(function() return store:GetState() end)
+    return ok and type(state) == "table" and state.Presentation or {}
+end
+
+-- Why the cow can't be taken over right now (nil = free)
+function autopilot.busyReason()
+    local blocked = caravan.blocked()
+    if blocked then return blocked end
+    if caravan.active then return "caravan raid" end
+    if plr:GetAttribute("CowRebirthing") == true then return "rebirthing" end
+    if plr:GetAttribute("CowFieldRaidRewardRoom") then return "harvest meadow" end
+    -- rafting.enabled alone only arms the autopilot; the auto loop keeps the cow between voyages too
+    if rafting.voyage or rafting.goingHome or rafting.isSailing or rafting.onTeam() or (rafting.enabled and rafting.autoLoop) then
+        return "rafting: " .. tostring(rafting.statusText)
+    end
+    if dailies.paused then return "dailies: " .. tostring(dailies.status) end
+    if bake.running then return "bakehouse" end
+    if autopilot.owner == "smith" then return "blacksmith shift" end
+    if autopilot.mine.running then return autopilot.mine.status end
+    if autopilot.gear.running then return tostring(autopilot.gear.status) end
+    if dodge.isDodging or dodge.isUnderground or aerial.active then return "dodging" end
+    return nil
+end
+
+-- Calories earned per hour over at least RATE_SAMPLE seconds, all sources (spending is ignored)
+function autopilot.trackRate(held)
+    local r, now = autopilot.rate, os.clock()
+    -- Not while the other farms go first: they earn little, and the rebirth would look further off than it is
+    if r.lastAt and not autopilot.lanternWait then
+        r.gained += math.max(held - r.lastHeld, 0)
+        r.seconds += math.min(now - r.lastAt, 60)
+    end
+    r.lastHeld, r.lastAt = held, now
+    if r.seconds >= autopilot.RATE_SAMPLE then r.perHour = r.gained / r.seconds * 3600 end
+end
+
+-- Maxes every upgrade as soon as there are Calories for it, in bursts, in raids too
+function autopilot.buyUpgrades(token)
+    local _, upgradeConfig = autopilot.modules()
+    if os.clock() < autopilot.upgradeRetryAt then return end
+    local function total(levels)
+        local n = 0
+        for _, id in ipairs(upgradeConfig.Order) do n += tonumber(levels[id]) or 0 end
+        return n
+    end
+    for _ = 1, 10 do
+        if not autopilot.alive(token) or farm.botCheckActive then return end
+        local profile = cosmetics.getProfile()
+        if not profile then return end
+        local levels = type(profile.UpgradeLevels) == "table" and profile.UpgradeLevels or {}
+        local plan = autopilot.upgradePlan(upgradeConfig, levels, chomp.getCalories() or tonumber(profile.Calories) or 0, autopilot.UPGRADE_BURST)
+        if #plan == 0 then return end
+        local before = total(levels)
+        autopilot.setStatus("Buying " .. #plan .. " upgrades")
+        for _, id in ipairs(plan) do dailies.fire("PurchaseUpgradeRequest", id) end
+        local function gained()
+            local p = cosmetics.getProfile()
+            return (p and type(p.UpgradeLevels) == "table" and total(p.UpgradeLevels) or before) - before
+        end
+        autopilot.waitFor(3, function() return gained() >= #plan end)
+        if gained() <= 0 then
+            autopilot.upgradeRetryAt = os.clock() + 30
+            return
+        end
+    end
+end
+
+function autopilot.spendAura(token)
+    local _, _, auraConfig = autopilot.modules()
+    if os.clock() < autopilot.auraRetryAt then return end
+    while autopilot.alive(token) and not farm.botCheckActive do
+        local profile = cosmetics.getProfile()
+        if not profile then return end
+        local levels = type(profile.AuraLevels) == "table" and profile.AuraLevels or {}
+        if auraConfig.GetBudget(profile) - auraConfig.GetSpent(levels) < 1 then return end
+        local pick, level
+        for _, a in ipairs(autopilot.AURAS) do
+            local def = auraConfig.Get(a.id)
+            level = tonumber(levels[a.id]) or 0
+            if def and auraConfig.IsUnlocked(a.id, tonumber(profile.Rebirths) or 0) and level < def.MaxLevel then
+                pick = a
+                break
+            end
+        end
+        if not pick then return end
+        autopilot.setStatus(string.format("Aura point: %s %d", pick.id, level + 1))
+        dailies.fire("AuraRequest", "Allocate", pick.id, level == 2 and pick.branch or nil)
+        local done = autopilot.waitFor(5, function()
+            local p = cosmetics.getProfile()
+            return p and type(p.AuraLevels) == "table" and (tonumber(p.AuraLevels[pick.id]) or 0) > level
+        end)
+        if not done then
+            autopilot.auraRetryAt = os.clock() + 60
+            return
+        end
+        task.wait(1) -- AuraRequest refills 1/s
+    end
+end
+
+-- Lights one lantern when that brings the next rebirth within the target time. True = lit one
+function autopilot.lightLantern(profile, held)
+    local perHour = autopilot.rate.perHour
+    -- No income yet says nothing about the cost: a raid only pays out when it ends
+    if autopilot.lanternsBroken or not perHour or perHour <= 0 or os.clock() < (autopilot.lanternRetryAt or 0) then return false end
+    local config = autopilot.modules()
+    local rebirths, lit = tonumber(profile.Rebirths) or 0, tonumber(profile.SpiritLanterns) or 0
+    local owned = luckyCrates.count(profile.Materials or {}, "SpiritLantern")
+    local n = autopilot.lanternsNeeded(function(k)
+        return config.GetRebirthRequirement(rebirths, nil, lit + k)
+    end, held, perHour * autopilot.targetHours, owned)
+    if n < 1 then return false end
+    autopilot.setStatus(string.format("Lighting a Spirit Lantern (%d to go)", n))
+    dailies.fire("CraftRequest", { Action = "UseItem", ItemId = "SpiritLantern" })
+    local ok = autopilot.waitFor(8, function()
+        local p = cosmetics.getProfile()
+        return p and (tonumber(p.SpiritLanterns) or 0) > lit
+    end)
+    if ok then
+        autopilot.lanternFails = 0
+    else
+        -- Refused or late: wait a minute for the profile to settle, so a retry can't burn a second lantern
+        autopilot.lanternRetryAt = os.clock() + 60
+        autopilot.lanternFails = (autopilot.lanternFails or 0) + 1
+        if autopilot.lanternFails >= 5 then
+            autopilot.lanternsBroken = true
+            safeNotify({ Title = "Autopilot", Content = "The game refused a Spirit Lantern 5 times. No more will be lit until Autopilot is restarted.", Duration = 8 })
+        end
+    end
+    return ok
+end
+
+-- The game opens the Aura page a few seconds after the ceremony; close it so input isn't left suspended
+function autopilot.closeAuraBook()
+    autopilot.waitFor(8, function()
+        local p = autopilot.presentation()
+        return p.MenuOpen == true and p.SelectedTab == "Auras"
+    end)
+    local p, ui2 = autopilot.presentation(), cosmetics.controller
+    if p.MenuOpen == true and p.SelectedTab == "Auras" and ui2 then
+        pcall(function() ui2.Navigation:Close() end)
+    end
+end
+
+-- Barn trip: rebirth, spend the aura points, return to where the cow was. True = the rebirth counted
+function autopilot.rebirthTrip(token, before)
+    local function rebirths()
+        local p = cosmetics.getProfile()
+        return p and tonumber(p.Rebirths) or before
+    end
+    autopilot.setStatus("Rebirth ready: going to the barn")
+    if not caravan.teleportBarn() then return false end
+    if not autopilot.waitFor(8, function() return plr:GetAttribute("CowInBarn") == true end) then return false end
+    task.wait(0.5)
+    if farm.botCheckActive or not autopilot.alive(token) then return false end
+    dailies.fire("RebirthRequest")
+    local started = autopilot.waitFor(8, function()
+        return plr:GetAttribute("CowRebirthing") == true or rebirths() > before
+    end)
+    if not started then return false end
+    autopilot.setStatus("Rebirthing...")
+    -- The game's own client plays the ceremony and acknowledges it; wait until it hands the cow back
+    autopilot.waitFor(90, function()
+        local h = resolveHumanoid(resolveCharacter())
+        return rebirths() > before and plr:GetAttribute("CowRebirthing") ~= true
+            and plr:GetAttribute("CowClientReady") == true and plr:GetAttribute("CowClientWakeComplete") == true
+            and h ~= nil and h.Health > 0 and autopilot.presentation().CutsceneActive ~= true
+    end)
+    if rebirths() <= before then return false end
+    autopilot.closeAuraBook()
+    if autopilot.aura then autopilot.spendAura(token) end
+    return true
+end
+
+function autopilot.doRebirth(token, profile)
+    if not autopilot.claim("rebirth") then return end -- buying and aura points can yield after the busy check
+    local before = tonumber(profile.Rebirths) or 0
+    if chomp.mode == "Natural" then chomp.stopNatural() end
+    fieldraid.stopWalk()
+    autopilot.savedCF = getRootCFrame(root)
+    autopilot.active = true
+    local r, h = root, humanoid
+    pcall(function() r.Anchored = false end)
+    pcall(function() h:Move(Vector3.zero, false) end)
+    local ok, done = pcall(autopilot.rebirthTrip, token, before)
+    -- Never move the cow out of a human check
+    while farm.botCheckActive do task.wait(1) end
+    pcall(function()
+        caravan.land(autopilot.savedCF)
+        farm.lastStuckCheckPos, farm.lastStuckCheckTime, farm.currentTargetNode = nil, 0, nil
+    end)
+    autopilot.savedCF = nil
+    autopilot.active = false
+    autopilot.release("rebirth")
+    if ok and done then
+        autopilot.fails = 0
+        autopilot.done += 1
+        autopilot.rate.gained, autopilot.rate.seconds = 0, 0
+        safeNotify({ Title = "Autopilot", Content = "Rebirth done. Back to farming.", Duration = 5 })
+        return
+    end
+    autopilot.fails += 1
+    autopilot.rebirthRetryAt = os.clock() + 30 * 2 ^ autopilot.fails
+    if autopilot.fails >= autopilot.MAX_FAILS then
+        safeNotify({ Title = "Autopilot", Content = "Rebirth failed " .. autopilot.fails .. " times. Farming on; restart Autopilot to try again."
+            .. (ok and "" or (" Error: " .. tostring(done))), Duration = 10 })
+    end
+end
+
+-- Ends a field raid that has done its job: enough banked + bagged for the rebirth, or it ran long enough
+-- (a raid without a time limit never ends, so nothing else would get a turn)
+function autopilot.watchRaid(held, need)
+    local due, left = fieldraid.smithDue()
+    if due and left < autopilot.SMITH_MARGIN then fieldraid.leaveNow() return end
+    if fieldraid.leaving or not fieldraid.auto or fieldraid.run ~= fieldraid.runId() then return end
+    local why
+    if need and held < need and held + fieldraid.bagCalories >= need then
+        why = "rebirth ready"
+    elseif dailies.newDay and autopilot.dailiesDue then
+        why = "new day, dailies first"
+    elseif fieldraid.maxMinutes <= 0 and os.clock() - fieldraid.runStartedAt >= autopilot.RAID_MINUTES * 60 then
+        why = "autopilot time limit"
+    end
+    if not why then return end
+    fieldraid.leaving, fieldraid.exitVia = why, "ferry"
+    fieldraid.path, fieldraid.pathTarget = nil, nil
+end
+
+-- AUTOPILOT MINE BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- In farming order: ores (rarest first), wood, fishing
+autopilot.mine.RESOURCES = {
+    { id = "MithrilOre", label = "Mithril Ore" },
+    { id = "GoldOre", label = "Gold Ore" },
+    { id = "ManatiteCrystal", label = "Manatite Crystals" },
+    { id = "CrazyCoal", label = "Crazy Coal" },
+    { id = "PigIron", label = "Pig Iron" },
+    { id = "CowCopper", label = "Cow Copper" },
+    { id = "FjordenBluwoodLogs", label = "Fjorden Bluwood Logs", kind = "wood" },
+    { id = "MapleLogs", label = "Maple Logs", kind = "wood" },
+    { id = "WeepingWillowLogs", label = "Weeping Willow Logs", kind = "wood" },
+    { id = "DarkOakLogs", label = "Dark Oak Logs", kind = "wood" },
+    { id = "OakWood", label = "Oak Wood", kind = "wood" },
+    { id = "BirchWood", label = "Birch Wood", kind = "wood" },
+    { id = "SpruceWood", label = "Spruce Wood", kind = "wood" },
+    { id = "WillowWood", label = "Willow Wood", kind = "wood" },
+    { id = "Applewood", label = "Applewood", kind = "wood" },
+    { id = "Diamond", label = "Diamond", kind = "fish" },
+    { id = "Sapphire", label = "Sapphire", kind = "fish" },
+    { id = "Aquamarine", label = "Aquamarine", kind = "fish" },
+    { id = "Obsidian", label = "Obsidian", kind = "fish" },
+    { id = "Pearl", label = "Pearl", kind = "fish" },
+    { id = "GoldNugget", label = "Gold Nugget", kind = "fish" },
+    { id = "Chicken", label = "Chicken", kind = "fish" },
+    { id = "Catfish", label = "Catfish", kind = "fish" },
+    { id = "CopperIngot", label = "Copper Ingot", kind = "fish" },
+    { id = "Rubber", label = "Rubber", kind = "fish" },
+    { id = "Stone", label = "Stone", kind = "fish" },
+    { id = "Glass", label = "Glass", kind = "fish" },
+    { id = "Driftwood", label = "Driftwood", kind = "fish" },
+}
+
+-- Goal from the text field; nil = not a number
+function autopilot.mineGoal(text)
+    text = string.lower((string.gsub(tostring(text or ""), "[%s,]", "")))
+    if text == "" then return 0 end
+    local num, unit = string.match(text, "^(%d+%.?%d*)([km]?)$")
+    if not num then return nil end
+    return math.floor(tonumber(num) * (unit == "k" and 1e3 or unit == "m" and 1e6 or 1))
+end
+
+function autopilot.mineKind(id)
+    for _, r in ipairs(autopilot.mine.RESOURCES) do
+        if r.id == id then return r.kind or "ore" end
+    end
+end
+
+function autopilot.mineNeeds(id, mats)
+    if not autopilot.mine.pick[id] or not autopilot.mine.on[autopilot.mineKind(id)] then return false end
+    local goal = autopilot.mine.goal[id] or 0
+    return goal <= 0 or luckyCrates.count(mats, id) < goal
+end
+
+function autopilot.mineDue(mats)
+    local m = autopilot.mine
+    if m.running or (not m.cut and os.clock() < m.mithrilAt) then return false end
+    if (autopilot.filler == "Field Raid" or autopilot.filler == "River Rafting") and not m.raided then return false end
+    for _, r in ipairs(m.RESOURCES) do
+        if autopilot.mineNeeds(r.id, mats) then return true end
+    end
+    return false
+end
+
+-- "Mithril Ore 68/100 · Cow Copper 2437 (no limit)"
+function autopilot.mineSummary(mats)
+    local parts = {}
+    for _, r in ipairs(autopilot.mine.RESOURCES) do
+        if autopilot.mine.pick[r.id] and autopilot.mine.on[r.kind or "ore"] then
+            local have, goal = luckyCrates.count(mats, r.id), autopilot.mine.goal[r.id] or 0
+            table.insert(parts, r.label .. " " .. have .. (goal > 0 and ("/" .. goal .. (have >= goal and " done" or "")) or " (no limit)"))
+        end
+    end
+    return table.concat(parts, " · ")
+end
+-- AUTOPILOT MINE END
+
+function autopilot.mineNodes(id)
+    if id == "ManatiteCrystal" then return table.clone(manatite.getModels() or {}) end
+    local list, resources = {}, getResourcesFolder()
+    for _, m in ipairs(resources and resources:GetDescendants() or {}) do
+        if m:IsA("Model") and string.match(m.Name, "^(%a+)_?%d+$") == id then table.insert(list, m) end
+    end
+    return list
+end
+
+-- One node: go there, let it stream in, bite until it is gone. Returns "mined", "empty" (not grown back),
+-- "skip" (mob next to one that takes several bites), "weak" (Bite Strength too low), "failed" or "stop"
+function autopilot.mineNode(id, model, go)
+    local crystal = id == "ManatiteCrystal"
+    local function target()
+        if crystal then return manatite.getGrazeTarget(model) end
+        local ore = model:FindFirstChild("Ore")
+        return ore and ore:IsA("BasePart") and ore or nil
+    end
+    local home = model:GetPivot().Position
+    task.spawn(function() pcall(function() plr:RequestStreamAroundAsync(home, 5) end) end)
+    local t0, lastBite, bites = os.clock(), 0, 0
+    local part = target()
+    -- The first node of a far-off cave can take a while to stream in
+    while os.clock() - t0 < ((not part or crystal and bites > 0) and 15 or 6) do
+        if not go() then return "stop" end
+        if not model.Parent then return "failed" end
+        part = target()
+        -- Held in place every step: there is no floor to stand on until the area has streamed in
+        caravan.teleport(CFrame.new((part and part.Position or home) + Vector3.new(0, 2.5, 0)))
+        if part then
+            if bites == 0 and lastBite == 0 then t0, lastBite = os.clock(), 0.1 end -- arrived: the bite clock starts now
+            local open
+            if crystal then open = manatite.isAvailable(part, model) else open = part:GetAttribute("Available") ~= false end
+            if not open then return bites > 0 and "mined" or "empty" end
+            local spare = (tonumber(plr:GetAttribute("CowBiteStrength")) or math.huge) - (tonumber(part:GetAttribute("MinBiteStrength")) or 0)
+            if spare < 0 then return "weak" end
+            -- CavernConfig.GetMiningDamage; an ore that breaks in one bite is gone before a mob can hit
+            local oneBite = not crystal and math.floor(spare / 2) + 1 >= (tonumber(part:GetAttribute("Health")) or math.huge)
+            if not oneBite and mithril.isPositionNearMob(part.Position) then return "skip" end
+            -- The first bite waits until the server has seen the cow arrive
+            if os.clock() - math.max(lastBite, t0) >= 0.3 then
+                lastBite = os.clock()
+                bites += 1
+                chompEvent:FireServer(part:GetAttribute("NodeId") or (crystal and manatite or mithril).getPayload(model.Name))
+            end
+        end
+        task.wait(0.1)
+    end
+    return "failed"
+end
+
+-- Every node of one resource, nearest first. Returns false when the whole pass has to end.
+function autopilot.mineResource(r, go)
+    local m = autopilot.mine
+    local nodes, mined, failed = autopilot.mineNodes(r.id), 0, 0
+    local total = #nodes
+    while #nodes > 0 do
+        local mats = (cosmetics.getProfile() or {}).Materials or {}
+        if not autopilot.mineNeeds(r.id, mats) then return true end
+        if not go() then return false end
+        local at, best, bestD = getRootPos(root) or Vector3.zero, nil, math.huge
+        for i, model in ipairs(nodes) do
+            local d = model.Parent and (model:GetPivot().Position - at).Magnitude or math.huge
+            if d < bestD then best, bestD = i, d end
+        end
+        if not best then return true end
+        local goal = m.goal[r.id] or 0
+        m.status = string.format("mining %s, node %d of %d · have %d%s", r.label, total - #nodes + 1, total,
+            luckyCrates.count(mats, r.id), goal > 0 and (" of " .. goal) or "")
+        local got = autopilot.mineNode(r.id, table.remove(nodes, best), go)
+        m.last = r.id .. " " .. got
+        m.tally[got] = (m.tally[got] or 0) + 1
+        if got == "stop" then return false end
+        if got == "weak" then
+            m.note = "Bite Strength is too low for " .. r.label
+            return true
+        end
+        if got ~= "empty" then m.anyUp = true end
+        if got == "mined" and r.id == "MithrilOre" then m.mithrilAt = os.clock() + m.RESPAWN end
+        if got == "mined" then mined, failed = mined + 1, 0 elseif got == "failed" then failed += 1 end
+        if failed >= 5 then
+            m.note = r.label .. ": 5 nodes in a row gave nothing"
+            return true
+        end
+    end
+    return true
+end
+
+-- ---------- Wood: kick a tree down, eat its logs ----------
+autopilot.wood = {
+    STAND = 6,           -- studs from the middle of the trunk; a kick reaches about 9 from its bark
+    CYCLE = 180,         -- one turn at the trees per resource cycle
+    kickId = 0,
+}
+
+-- Every standing tree that gives a wanted wood. Trees on players' plots are left alone.
+function autopilot.woodTrees(wants)
+    local combat = require(cowGame.Shared.KickCombat)
+    local hind = tonumber(plr:GetAttribute("CowUpgrade_HindStrength")) or 0
+    local world, list, weak = workspace:FindFirstChild("CowWorld"), {}, nil
+    for _, folder in ipairs({ getResourcesFolder() or false, world and world:FindFirstChild("Geometry") or false }) do
+        for _, m in ipairs(folder and folder:GetDescendants() or {}) do
+            if m:IsA("Model") and m:GetAttribute("CowGeneratedTree") == true and m:GetAttribute("CowTreeFelled") ~= true
+                and not m:GetAttribute("PlotOwnerUserId") and (tonumber(m:GetAttribute("GrowthProgress")) or 1) >= 1 then
+                local species = m:GetAttribute("Species")
+                local id = combat.WoodBySpecies[species]
+                if id and wants(id) then
+                    if hind >= combat.TreeRequiredLevel(species) then
+                        local base = m:GetAttribute("BasePosition")
+                        table.insert(list, { model = m, id = id, pos = typeof(base) == "Vector3" and base or m:GetPivot().Position })
+                    else
+                        weak = id
+                    end
+                end
+            end
+        end
+    end
+    return list, weak
+end
+
+-- One tree. Returns "mined", "failed" or "stop"
+function autopilot.chopTree(t, go)
+    local w, tree = autopilot.wood, t.model
+    local away = ((getRootPos(root) or t.pos) - t.pos) * Vector3.new(1, 0, 1)
+    away = away.Magnitude > 1 and away.Unit or Vector3.xAxis
+    local spot = t.pos + away * w.STAND + Vector3.new(0, 3.5, 0)
+    local stand = CFrame.lookAt(spot, Vector3.new(t.pos.X, spot.Y, t.pos.Z))
+    if not caravan.land(stand, 15) then return go() and "failed" or "stop" end
+    local t0 = os.clock()
+    while tree.Parent and tree:GetAttribute("CowTreeFelled") ~= true do
+        if not go() then return "stop" end
+        if os.clock() - t0 > 20 then return "failed" end
+        local trunk, r, now = tree:FindFirstChild("Trunk"), caravan.root(), os.clock()
+        if trunk and trunk:IsA("BasePart") and r then
+            if caravan.flatDist(r.Position, spot) > 4 then
+                caravan.teleport(stand)
+            elseif caravan.grounded() and caravan.kickReady(now) then
+                caravan.lastKick = now
+                w.kickId += 1
+                caravan.fire("KickRequest", { Position = trunk:GetClosestPointOnSurface(r.Position), RequestId = w.kickId, Target = tree })
+            end
+        end
+        task.wait(0.1)
+    end
+    -- The logs drop about two seconds after the tree starts to fall
+    local last, tried, eaten = os.clock(), {}, 0
+    t0 = last
+    while os.clock() - last < 4 and os.clock() - t0 < 30 do
+        if not go() then return "stop" end
+        local r, log, logD = caravan.root(), nil, 45
+        for _, part in ipairs(game:GetService("CollectionService"):GetTagged("CowWoodTarget")) do
+            if part:IsA("BasePart") and part:IsDescendantOf(workspace) and part:GetAttribute("Available") ~= false
+                and (tried[part] or 0) < 12 and caravan.flatDist(part.Position, t.pos) < logD then
+                log, logD = part, caravan.flatDist(part.Position, t.pos)
+            end
+        end
+        if log and r then
+            last = os.clock()
+            if not tried[log] then eaten += 1 end
+            tried[log] = (tried[log] or 0) + 1
+            if (r.Position - log.Position).Magnitude > 5 then caravan.teleport(CFrame.new(log.Position + Vector3.new(0, 2.5, 0))) end
+            chompEvent:FireServer(log:GetAttribute("NodeId"))
+            task.wait(0.25)
+        else
+            task.wait(0.1)
+        end
+    end
+    return eaten > 0 and "mined" or "failed"
+end
+
+-- One turn at the trees, nearest first. Returns false when the whole pass has to end.
+function autopilot.woodSession(go)
+    local m = autopilot.mine
+    local function mats() return (cosmetics.getProfile() or {}).Materials or {} end
+    local wanted = false
+    for _, r in ipairs(m.RESOURCES) do
+        if r.kind == "wood" and autopilot.mineNeeds(r.id, mats()) then wanted = true break end
+    end
+    if not wanted then return true end
+    local last, note, tally = autopilot.chopTrees(go, function(id) return autopilot.mineNeeds(id, mats()) end, function(id)
+        m.status = "chopping " .. id .. " · have " .. luckyCrates.count(mats(), id)
+    end)
+    m.last, m.note = last, note or m.note
+    for got, n in pairs(tally) do m.tally[got] = (m.tally[got] or 0) + n end
+    return not tally.stop
+end
+
+-- Chops the trees whose wood `wants`, nearest first. Returns the last result, a note and the results counted.
+function autopilot.chopTrees(go, wants, status)
+    local since, failed, last, tally = os.clock(), 0, nil, {}
+    local trees, weak = autopilot.woodTrees(wants)
+    if #trees == 0 and weak then return last, "Hind Strength is too low for the trees you picked", tally end
+    while #trees > 0 and os.clock() - since < autopilot.wood.CYCLE do
+        if not go() then
+            tally.stop = 1
+            return last, nil, tally
+        end
+        local at, best, bestD = getRootPos(root) or Vector3.zero, nil, math.huge
+        for i = #trees, 1, -1 do
+            local t = trees[i]
+            if not t.model.Parent or t.model:GetAttribute("CowTreeFelled") == true or not wants(t.id) then
+                table.remove(trees, i)
+            end
+        end
+        for i, t in ipairs(trees) do
+            local d = (t.pos - at).Magnitude
+            if d < bestD then best, bestD = i, d end
+        end
+        if not best then break end
+        local t = table.remove(trees, best)
+        status(t.id)
+        local got = autopilot.chopTree(t, go)
+        last = t.id .. " " .. got
+        tally[got] = (tally[got] or 0) + 1
+        if got == "stop" then return last, nil, tally end
+        failed = got == "failed" and failed + 1 or 0
+        if failed >= 4 then return last, "Wood: 4 trees in a row gave nothing", tally end
+    end
+    return last, nil, tally
+end
+
+-- ---------- Fishing: every fishing goal shares one session, as each cast can bring any of them ----------
+autopilot.fish = {
+    DOCK = Vector3.new(-673, 700.5, 50), -- Fisherman's dock: the spots only exist on the client around here
+    RANGE = 16,          -- FishingConfig.SpotRange 18
+    COOLDOWN = 8.2,      -- FishingConfig.CooldownSeconds 8, counted from the start of the cast
+    MAX_REFUSED = 8,
+    CYCLE = 135,         -- FishingConfig.SpotCycleSeconds: one turn at the water per resource cycle
+    readyAt = 0, casts = 0,
+}
+
+function autopilot.onFishing(a)
+    local f, now = autopilot.fish, workspace:GetServerTimeNow()
+    f.phase, f.code = a.Phase, a.Code
+    if a.Phase == "Casting" then
+        f.readyAt = (tonumber(a.StartedAt) or now) + f.COOLDOWN
+        f.casts += 1
+    elseif a.Phase == "Result" then
+        f.caught = type(a.Result) == "table" and (a.Result.Id or a.Result.Kind) or nil
+    elseif a.Phase == "Denied" then
+        f.readyAt = tonumber(a.ReadyAt) and a.ReadyAt + 0.2 or now + 1
+    end
+end
+
+do
+    local clientEvent = cowRemotes:FindFirstChild("ClientEvent")
+    if clientEvent and clientEvent:IsA("RemoteEvent") then
+        table.insert(scriptConnections, clientEvent.OnClientEvent:Connect(function(name, a)
+            if name == "FishingEvent" and type(a) == "table" then autopilot.onFishing(a) end
+        end))
+    end
+end
+
+-- Nearest spot with fish in it, its position, its distance; and how many spots are loaded
+function autopilot.fishingSpot()
+    local at = getRootPos(root) or Vector3.zero
+    local best, bestPos, bestD, loaded = nil, nil, math.huge, 0
+    for _, spot in ipairs(game:GetService("CollectionService"):GetTagged("CowFishingSpot")) do
+        if spot:IsDescendantOf(workspace) then
+            loaded += 1
+            local pos = spot:IsA("BasePart") and spot.Position or spot:GetPivot().Position
+            local d = (pos - at).Magnitude
+            if d < bestD and spot:GetAttribute("CowFishingSpotActive") == true then best, bestPos, bestD = spot, pos, d end
+        end
+    end
+    return best, bestPos, bestD, loaded
+end
+
+-- Fishes until no fishing goal is left. Returns false when the whole pass has to end.
+function autopilot.fishSession(go)
+    local m, f = autopilot.mine, autopilot.fish
+    local function wanted()
+        local mats, list = (cosmetics.getProfile() or {}).Materials or {}, {}
+        for _, r in ipairs(m.RESOURCES) do
+            if r.kind == "fish" and autopilot.mineNeeds(r.id, mats) then table.insert(list, r.label) end
+        end
+        return #list > 0 and table.concat(list, ", ") or nil
+    end
+    if not wanted() then return true end
+    if (cosmetics.getProfile() or {}).FishermanQuestCompleted ~= true then
+        m.note = "Fishing needs the Fisherman's Quest finished first"
+        return true
+    end
+    m.status = "going fishing"
+    if select(4, autopilot.fishingSpot()) == 0 then
+        if not caravan.land(CFrame.new(f.DOCK + Vector3.new(0, 3.5, 0))) then
+            m.note = "The dock didn't load"
+            return not caravan.blocked()
+        end
+        local t0 = os.clock()
+        while select(4, autopilot.fishingSpot()) == 0 do
+            if not go() then return false end
+            if os.clock() - t0 > 20 then
+                m.note = "No fishing spots loaded at the dock"
+                return true
+            end
+            task.wait(0.2)
+        end
+    end
+    local refused, since = 0, os.clock()
+    while true do
+        local goals = wanted()
+        if not goals or os.clock() - since > f.CYCLE then return true end
+        if not go() then return false end
+        local spot, pos, d = autopilot.fishingSpot()
+        m.status = (spot and "fishing for " or "waiting for fish: ") .. goals .. (f.caught and (" · last catch " .. f.caught) or "")
+        if spot and d > f.RANGE then
+            caravan.teleport(CFrame.lookAt(pos + Vector3.new(0, 4, 8), pos + Vector3.new(0, 4, 0)))
+            task.wait(0.5) -- the server has to see the cow at the spot first
+        elseif spot and workspace:GetServerTimeNow() >= f.readyAt then
+            f.phase, f.code = nil, nil
+            dailies.fire("FishingRequest", "Cast", spot)
+            autopilot.waitFor(3, function() return f.phase ~= nil end)
+            if f.phase == "Casting" then
+                -- The cow stays until the catch is in, whatever else is waiting
+                autopilot.waitFor(10, function() return f.phase ~= "Casting" end)
+            end
+            m.last = "cast " .. tostring(f.phase) .. " " .. tostring(f.phase == "Result" and f.caught or f.code)
+            if f.code == "QuestLocked" or f.code == "InventoryFull" then
+                m.note = f.code == "InventoryFull" and "Inventory is full: fishing stopped" or "Fishing needs the Fisherman's Quest finished first"
+                return true
+            end
+            refused = f.phase == "Result" and 0 or refused + 1
+            if refused >= f.MAX_REFUSED then
+                m.note = "Fishing stopped: " .. refused .. " casts refused (" .. tostring(f.code or "no answer") .. ")"
+                return true
+            end
+            if f.phase == nil then f.readyAt = workspace:GetServerTimeNow() + 2 end
+        end
+        task.wait(0.2)
+    end
+end
+
+-- One pass over every resource below its goal, then the cow goes back where it was
+function autopilot.minePass(token)
+    local m = autopilot.mine
+    local started, interrupted = os.clock(), false
+    local savedCF, cow = getRootCFrame(root), resolveCharacter()
+    -- Loaded in the middle of a mining trip: the cave is no place to come back to
+    if (savedCF.Position - fieldraid.CAMP_POS).Magnitude > 2500 then savedCF = CFrame.new(fieldraid.CAMP_POS + Vector3.new(0, 4, 0)) end
+    m.home = savedCF
+    if chomp.mode == "Natural" then chomp.stopNatural() end
+    fieldraid.stopWalk()
+    local function stop(why)
+        m.why = why
+        return false
+    end
+    local function go()
+        if not autopilot.alive(token) then return stop("Autopilot off") end
+        if m.spent + os.clock() - started > m.LIMIT then return stop("time limit") end
+        local blocked = caravan.blocked()
+        if blocked and blocked ~= "bot check" and blocked ~= "dead" then -- a stun passes
+            autopilot.waitFor(10, function() return not caravan.blocked() end)
+            blocked = caravan.blocked()
+        end
+        if blocked then return stop(blocked) end
+        local hearts = dodge.getLocalPlayerHearts()
+        if hearts and dodge.normalPlayerHearts > 0 and hearts <= dodge.normalPlayerHearts * 0.34 then return stop("low hearts") end
+        local first = autopilot.nextUp()
+        if first then interrupted = true return stop(first) end
+        local now = os.clock()
+        if now - cache.lastBackgroundTime > 1.5 then -- the main loop is paused: keep the mob list fresh
+            cache.lastBackgroundTime = now
+            task.spawn(cache.cacheBackgroundElements)
+        end
+        return true
+    end
+    m.note, m.why, m.tally = nil, "cycle done", {}
+    if not m.cut then m.spent = 0 end
+    local WOOD, FISH = #m.RESOURCES + 1, #m.RESOURCES + 2
+    local stage = m.cut or 1
+    local ok, err = pcall(function()
+        for i, r in ipairs(m.RESOURCES) do
+            if i < stage then continue end
+            m.anyUp = false
+            if not r.kind then
+                stage = i
+                if not autopilot.mineResource(r, go) then return end
+            end
+            -- Somebody else mined it: back to raiding, the rest waits for Mithril too
+            if r.id == "MithrilOre" and autopilot.mineNeeds(r.id, (cosmetics.getProfile() or {}).Materials or {}) and not m.anyUp then
+                m.mithrilAt = os.clock() + m.RECHECK -- not a trip to the cave after every raid
+                stop("Mithril not back yet")
+                return
+            end
+        end
+        if stage <= WOOD then
+            stage = WOOD
+            if not autopilot.woodSession(go) then return end
+        end
+        stage = FISH
+        autopilot.fishSession(go)
+    end)
+    if not ok then m.note = "Resource farming error: " .. tostring(err) end
+    -- Never move the cow out of a human check
+    while farm.botCheckActive do task.wait(1) end
+    pcall(function()
+        -- A cow that died on the way is already back in town
+        if resolveCharacter() == cow then caravan.land(savedCF) end
+        farm.lastStuckCheckPos, farm.lastStuckCheckTime, farm.currentTargetNode = nil, 0, nil
+    end)
+    -- Mithril wasn't part of it (goal reached or not picked): its respawn time still sets the pace
+    if not interrupted and not autopilot.mineNeeds("MithrilOre", (cosmetics.getProfile() or {}).Materials or {}) then
+        m.mithrilAt = math.max(m.mithrilAt, os.clock() + m.RESPAWN)
+    end
+    -- Cut short: the same cycle carries on afterwards from where it was, still within its time limit
+    if interrupted then
+        m.cut, m.spent = stage, m.spent + os.clock() - started
+    else
+        m.cut, m.raided = nil, false
+    end
+    fieldraid.returnedAt = os.clock() -- gives the daily queue its turn before the next raid
+    m.running = false
+    autopilot.release("resources")
+end
+
+-- AUTOPILOT GEAR BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- The crafts that turn `mats` into one `id`, in order, bars and ingots included; or nil and what is missing
+function autopilot.craftPlan(recipes, order, mats, id)
+    local have, plan = table.clone(mats), {}
+    local function make(rid)
+        for item, n in pairs(recipes[rid].Ingredients) do
+            while (have[item] or 0) < n do
+                local made = false
+                for _, sub in ipairs(order) do
+                    if recipes[sub].Output == item then
+                        local before, len = table.clone(have), #plan
+                        if not make(sub) then made = true break end
+                        have = before
+                        for i = #plan, len + 1, -1 do plan[i] = nil end
+                    end
+                end
+                if not made then return item end
+            end
+            have[item] -= n
+        end
+        table.insert(plan, rid)
+        local out = recipes[rid].Output
+        if out then have[out] = (have[out] or 0) + (recipes[rid].Amount or 1) end
+        return nil
+    end
+    local missing = make(id)
+    if missing then return nil, missing end
+    return plan
+end
+
+-- What has to be replaced now, if the materials are there
+function autopilot.gearDue(profile, crafting)
+    local g = autopilot.gear
+    if g.running or os.clock() < g.retryAt then return nil end
+    g.note = nil
+    local mats, armor, rafting = profile.Materials or {}, profile.Armor, profile.Rafting
+    if type(armor) == "table" and type(armor.Pieces) == "table" then
+        local piece = armor.Pieces.MithrilCowArmor
+        if not piece or (tonumber(piece.Durability) or 1) <= 0 then
+            local plan, missing = autopilot.craftPlan(crafting.Recipes, crafting.RecipeOrder, mats, "MithrilCowArmor")
+            if plan then
+                g.plan = plan
+                return g.ARMOR
+            end
+            g.note = "Mithril armor broke. Not enough " .. missing .. " for a new one"
+        end
+    end
+    -- Only without a boat: building one replaces the boat you have.
+    -- The game takes the boat out of the profile while it is on the water
+    if type(rafting) == "table" then
+        local logs = tonumber(mats[g.WOOD]) or 0
+        if logs < g.BOAT_LOGS then return g.LOGS end
+        if type(rafting.Raft) ~= "table" and os.clock() - (g.boatOutAt or -math.huge) > 10 then return g.BOAT end
+    end
+    return nil
+end
+-- AUTOPILOT GEAR END
+
+-- Nearest crafting station of a kind that the cow may use: public ones and the player's own
+function autopilot.craftStation(kind)
+    local at, best, bestD = getRootPos(root) or Vector3.zero, nil, math.huge
+    for _, st in ipairs(game:GetService("CollectionService"):GetTagged("CowCraftingStation")) do
+        local t = st:GetAttribute("CowCraftingStationType")
+        if st:IsDescendantOf(workspace) and (t == kind or (kind == "FirePit" and t == "Forge"))
+            and (st:GetAttribute("PublicCraftingStation") == true or st:GetAttribute("CreatorUserId") == plr.UserId) then
+            local pos = st:GetPivot().Position
+            if (pos - at).Magnitude < bestD then best, bestD = st, (pos - at).Magnitude end
+        end
+    end
+    return best
+end
+
+-- One craft, confirmed by the profile
+function autopilot.craft(id)
+    local recipe = require(cowGame.Shared.CraftingConfig).Recipes[id]
+    local function made()
+        local p = cosmetics.getProfile() or {}
+        if recipe.ArmorId then return p.Armor and p.Armor.Pieces and p.Armor.Pieces[recipe.ArmorId] and 1 or 0 end
+        return luckyCrates.count(p.Materials or {}, recipe.Output)
+    end
+    local station = autopilot.craftStation(recipe.StationType)
+    if not station then
+        autopilot.gear.note = "No " .. recipe.StationType .. " to craft at"
+        return false
+    end
+    local pos, before = station:GetPivot().Position, made()
+    for _ = 1, 3 do
+        local r = caravan.root()
+        if not r or (r.Position - pos).Magnitude > 10 then
+            if not caravan.land(CFrame.new(pos + Vector3.new(0, 5, 0))) then return false end
+            task.wait(0.5) -- the server has to see the cow there first
+        end
+        dailies.fire("CraftRequest", { Action = "Craft", RecipeId = id, Station = station })
+        if autopilot.waitFor(4, function() return made() > before end) then
+            task.wait(0.4) -- CraftingConfig.ActionCooldownSeconds 0.35
+            return true
+        end
+        if caravan.blocked() then return false end
+    end
+    autopilot.gear.note = recipe.DisplayName .. ": the game didn't accept the craft"
+    return false
+end
+
+function autopilot.craftArmor(token)
+    local g = autopilot.gear
+    for i, id in ipairs(g.plan) do
+        if not autopilot.alive(token) then return false end
+        g.status = string.format("crafting Mithril armor, step %d of %d", i, #g.plan)
+        if not autopilot.craft(id) then return false end
+    end
+    local function worn() return ((cosmetics.getProfile() or {}).Armor or {}).Equipped == "MithrilCowArmor" end
+    if not autopilot.waitFor(1.5, worn) then
+        dailies.fire("CraftRequest", { Action = "Equip", ArmorId = "MithrilCowArmor" })
+        autopilot.waitFor(4, worn)
+    end
+    return worn()
+end
+
+function autopilot.buildBoat()
+    local g = autopilot.gear
+    g.status = "building a Bluwood longboat"
+    local _, _, cf = rafting.getLaunchTarget()
+    if not caravan.land(cf) then return false end
+    task.wait(0.5)
+    local function boat() return type(((cosmetics.getProfile() or {}).Rafting or {}).Raft) == "table" end
+    if boat() then return true end
+    dailies.fire("RaftingRequest", "YardBuild", g.WOOD)
+    if autopilot.waitFor(6, boat) then return true end
+    g.note = "The raft yard didn't build the longboat"
+    return false
+end
+
+-- Bluwood only grows at Clearings 09 and 10, four trees that take a few minutes to grow back
+function autopilot.chopLogs(token)
+    local g = autopilot.gear
+    local function have() return luckyCrates.count((cosmetics.getProfile() or {}).Materials or {}, g.WOOD) end
+    local before = have()
+    local function go() return autopilot.alive(token) and not caravan.blocked() end
+    autopilot.chopTrees(go, function(id) return id == g.WOOD and have() < g.STOCK end,
+        function(id) g.status = "chopping Bluwood · have " .. have() end)
+    if have() >= g.BOAT_LOGS then return true end
+    g.note = have() > before and "Bluwood: " .. have() .. " logs so far, waiting for the trees to grow back"
+        or "No Bluwood logs: no tree standing, or Hind Strength is too low"
+    return false
+end
+
+function autopilot.gearTrip(token, what)
+    local g = autopilot.gear
+    local savedCF, cow = getRootCFrame(root), resolveCharacter()
+    g.home = savedCF
+    if chomp.mode == "Natural" then chomp.stopNatural() end
+    fieldraid.stopWalk()
+    local ok, done = pcall(what == g.ARMOR and autopilot.craftArmor or what == g.LOGS and autopilot.chopLogs or autopilot.buildBoat, token)
+    if not ok then g.note = "Replacing gear failed: " .. tostring(done) end
+    -- Never move the cow out of a human check
+    while farm.botCheckActive do task.wait(1) end
+    pcall(function()
+        if resolveCharacter() == cow then caravan.land(savedCF) end
+        farm.lastStuckCheckPos, farm.lastStuckCheckTime, farm.currentTargetNode = nil, 0, nil
+    end)
+    if ok and done then
+        safeNotify({ Title = "Autopilot", Content = "Replaced: " .. what .. ".", Duration = 6 })
+    else
+        g.retryAt = os.clock() + 120
+    end
+    g.running, g.due = false, nil
+    autopilot.release("gear")
+end
+
+-- AUTOPILOT LOCK BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- One farm has the cow at a time. Each claims it before its first move and releases it after its last one.
+-- Claiming never yields, so two farms can't both succeed. Without Autopilot there is no lock.
+
+-- Who really has the cow, from live state: also right after a reload, when nobody has claimed anything
+function autopilot.holder()
+    if autopilot.active then return "rebirth" end
+    if caravan.active then return "caravan" end
+    if fieldraid.inRaid() or plr:GetAttribute("CowFieldRaidRewardRoom") ~= nil then return "raid" end
+    if dailies.paused or dailies.raftOwned or dailies.fishOwned then return "dailies" end
+    if rafting.voyage or rafting.goingHome or rafting.isSailing or rafting.onTeam() then return "rafting" end
+    if bake.running then return "bakehouse" end
+    if fieldraid.smith.returnCF then return "smith" end
+    if autopilot.mine.running then return "resources" end
+    if autopilot.gear.running then return "gear" end
+    -- Requested but not visible yet: a raid start that was just sent, a caravan about to be taken over
+    return autopilot.owner
+end
+
+function autopilot.claim(who)
+    if not autopilot.enabled then return true end
+    local holder = autopilot.holder()
+    if holder ~= nil and holder ~= who then return false end
+    autopilot.owner = who
+    return true
+end
+
+function autopilot.release(who)
+    if autopilot.owner == who then autopilot.owner = nil end
+end
+
+-- Safety net, once per scheduler step: a farm that was switched off or crashed can't keep its claim
+autopilot.OWNER_ALIVE = {
+    rebirth = function() return autopilot.active end,
+    caravan = function() return caravan.active end,
+    raid = function()
+        return fieldraid.inRaid() or plr:GetAttribute("CowFieldRaidRewardRoom") ~= nil or fieldraid.auto
+            or os.clock() - (fieldraid.lastStartTry or 0) < fieldraid.START_WAIT
+    end,
+    dailies = function() return dailies.paused ~= nil or dailies.raftOwned or dailies.fishOwned end,
+    smith = function() return fieldraid.smith.enabled end,
+    resources = function() return autopilot.mine.running end,
+    gear = function() return autopilot.gear.running end,
+    rafting = function() return rafting.voyage ~= nil end,
+}
+function autopilot.checkOwner()
+    local alive = autopilot.OWNER_ALIVE[autopilot.owner]
+    if alive and not alive() then autopilot.owner = nil end
+end
+
+-- Something that goes before the next raid or the daily queue is ready to run
+function autopilot.nextUp()
+    if autopilot.gear.due then return autopilot.gear.due end
+    if caravan.enabled and caravan.live then return "caravan" end
+    if autopilot.rebirthReady then return "rebirth" end
+    if fieldraid.smithDue() then return "Blacksmith shift" end
+    if autopilot.dailiesDue then return autopilot.DAILIES end
+    if autopilot.mine.due then return "resource farming" end
+    if autopilot.raftFirst and not autopilot.mine.running then return autopilot.RAFTS end
+    return nil
+end
+-- AUTOPILOT LOCK END
+
+-- AUTOPILOT SETTINGS BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- The settings Autopilot runs with: { flag, want } for toggles, plus a label for one entry of a multi dropdown
+function autopilot.wanted()
+    local list = {}
+    local function set(flag, want, label) table.insert(list, { flag = flag, want = want, label = label }) end
+    set("Toggle_AutoDismissRewards", true)
+    if autopilot.filler ~= "Keep Current" then
+        local raid = autopilot.filler == "Field Raid"
+        set("Toggle_Fish", false)
+        set("Toggle_OreFarm", false)
+        set("Toggle_Rafting_AutoLoop", false)
+        set("Toggle_Rafting_Enabled", false)
+        set("Toggle_AutoBake", false)
+        set("Toggle_Farm", autopilot.filler == "Grazing") -- its home radius would fight the walk to the raid camp
+        set("Toggle_FieldRaidAuto", raid)
+        set("Toggle_Chomp", true)
+        set("Toggle_MobAura", true)
+    end
+    if autopilot.caravans then
+        set("Toggle_CaravanAutofarm", true)
+    end
+    if autopilot.smith then
+        set("Toggle_SmithShift", true)
+        set("Dropdown_LuckyCrates", true, "Blacksmith Crate")
+    end
+    if autopilot.lanterns then -- lanterns drop from the two quest boxes
+        set("Dropdown_LuckyCrates", true, "Sly Moon Box")
+        set("Dropdown_LuckyCrates", true, "Fisherman Box")
+    end
+    if autopilot.smith or autopilot.lanterns then set("Toggle_LuckyCrates", true) end
+    if autopilot.dailies then
+        for _, opt in ipairs(ui.optionDropdowns.Dropdown_DailiesQueue.options) do
+            set("Dropdown_DailiesQueue", true, opt.label)
+        end
+        set("Toggle_Dailies", true)
+    end
+    return list
+end
+
+autopilot.READ = {
+    Toggle_AutoDismissRewards = function() return fieldraid.autoDismiss == true end,
+    Toggle_AutoBake = function() return bake.enabled == true end,
+    Toggle_LuckyCrates = function() return luckyCrates.enabled == true end,
+    Toggle_Dailies = function() return dailies.enabled == true end,
+}
+for _, p in ipairs(dailies.PAUSABLE) do autopilot.READ[p.flag] = p.on end
+
+function autopilot.readSetting(e)
+    if e.label then return ui.optionDropdowns[e.flag].state[e.label] == true end
+    return autopilot.READ[e.flag]()
+end
+
+function autopilot.writeSetting(e, value)
+    if e.label then ui.setOption(e.flag, e.label, value) else dailies.setFlag(e.flag, value) end
+end
+
+function autopilot.settingKey(e) return e.flag .. (e.label and ("|" .. e.label) or "") end
+
+-- Kept on disk: after a rejoin the hub loads Autopilot's settings, so the user's own are only in this file
+function autopilot.loadSettings()
+    if autopilot.saved then return end
+    autopilot.saved = {}
+    local path = resolveCowHubPath(autopilot.SETTINGS_FILE)
+    local ok, data = pcall(function() return isfile(path) and HttpService:JSONDecode(readfile(path)) end)
+    if not ok or type(data) ~= "table" then return end
+    for key, e in pairs(data) do
+        if type(e) == "table" and type(e.flag) == "string" and type(e.value) == "boolean"
+            and (e.label == nil and autopilot.READ[e.flag]
+                or e.label and ui.optionDropdowns[e.flag] and ui.optionDropdowns[e.flag].state[e.label] ~= nil) then
+            autopilot.saved[key] = e
+        end
+    end
+end
+
+function autopilot.storeSettings()
+    if writefile then
+        pcall(writefile, resolveCowHubPath(autopilot.SETTINGS_FILE), HttpService:JSONEncode(autopilot.saved or {}))
+    end
+end
+
+-- Puts one of the user's settings back. Farms the daily queue holds paused are changed in its resume list instead.
+function autopilot.restoreSetting(e)
+    if dailies.paused and not e.label then
+        for _, p in ipairs(dailies.PAUSABLE) do
+            if p.flag == e.flag then
+                local at = table.find(dailies.paused, e.flag)
+                if e.value and not at then table.insert(dailies.paused, e.flag)
+                elseif at and not e.value then table.remove(dailies.paused, at) end
+                dailies.savePaused()
+                return
+            end
+        end
+    end
+    if autopilot.readSetting(e) ~= e.value then autopilot.writeSetting(e, e.value) end
+end
+
+-- Remembers the user's settings, then keeps the hub on Autopilot's
+function autopilot.applySettings()
+    if dailies.paused or bake.running or rafting.voyage or rafting.goingHome then return end -- they put back what they changed
+    if rafting.isSailing or rafting.onTeam() then
+        -- Let the voyage end, but don't start another
+        if autopilot.filler ~= "Keep Current" and rafting.autoLoop then
+            autopilot.loadSettings()
+            autopilot.saved.Toggle_Rafting_AutoLoop = autopilot.saved.Toggle_Rafting_AutoLoop
+                or { flag = "Toggle_Rafting_AutoLoop", value = true }
+            autopilot.storeSettings()
+            dailies.setFlag("Toggle_Rafting_AutoLoop", false)
+        end
+        return
+    end
+    autopilot.loadSettings()
+    local list, managed, changed = autopilot.wanted(), {}, false
+    for _, e in ipairs(list) do
+        local key = autopilot.settingKey(e)
+        managed[key] = true
+        if not autopilot.saved[key] then
+            autopilot.saved[key], changed = { flag = e.flag, label = e.label, value = autopilot.readSetting(e) }, true
+        end
+    end
+    -- An Autopilot option was switched off: that part goes back to how the user had it
+    for key, e in pairs(autopilot.saved) do
+        if not managed[key] then
+            autopilot.restoreSetting(e)
+            autopilot.saved[key], autopilot.applied[key], changed = nil, nil, true
+        end
+    end
+    if changed then autopilot.storeSettings() end -- before touching anything
+    for _, e in ipairs(list) do
+        local key = autopilot.settingKey(e)
+        if autopilot.readSetting(e) ~= e.want then
+            autopilot.writeSetting(e, e.want)
+            if autopilot.applied[key] == 1 then
+                autopilot.applied[key] = 2 -- say it once per setting
+                safeNotify({ Title = "Autopilot", Content = "Autopilot controls " .. (e.label or string.gsub(e.flag, "^%a+_", ""))
+                    .. ". Turn Autopilot off to change it.", Duration = 5 })
+            end
+        end
+        autopilot.applied[key] = autopilot.applied[key] or 1
+    end
+end
+
+function autopilot.restoreSettings()
+    autopilot.loadSettings()
+    local dailiesEntry = autopilot.saved.Toggle_Dailies
+    for key, e in pairs(autopilot.saved) do
+        if key ~= "Toggle_Dailies" then autopilot.restoreSetting(e) end
+    end
+    if dailiesEntry then autopilot.restoreSetting(dailiesEntry) end -- last: stopping it resumes what it paused
+    autopilot.saved, autopilot.applied = {}, {}
+    autopilot.storeSettings()
+    autopilot.saved = nil
+end
+
+-- AUTOPILOT SETTINGS END
+
+-- Is the rebirth too far off? Looked at again every second, so a new lantern counts as soon as it is there.
+-- Returns the line for the status card. Without lanterns and the daily quests that give them there is nothing to wait for.
+function autopilot.checkLanternWait(profile, held, need)
+    local was, config = autopilot.lanternWait, autopilot.modules()
+    local rebirths = tonumber(profile.Rebirths) or 0
+    local mine = (tonumber(profile.SpiritLanterns) or 0) + luckyCrates.count(profile.Materials or {}, "SpiritLantern")
+    local function cost(k) return config.GetRebirthRequirement(rebirths, nil, mine + k) end
+    local hours
+    if need and autopilot.lanterns and autopilot.dailies and not autopilot.lanternsBroken then
+        hours = autopilot.rebirthHours(cost(0), held, autopilot.rate)
+    end
+    autopilot.lanternWait = autopilot.tooLong(was, hours, autopilot.targetHours)
+    if was and not autopilot.lanternWait then
+        safeNotify({ Title = "Autopilot", Content = "The next rebirth is within reach again. Back to farming for it.", Duration = 6 })
+    end
+    if not autopilot.lanternWait then return nil end
+    local left = 86400 - workspace:GetServerTimeNow() % 86400
+    return string.format("Rebirth is %s h away: other farms first until %d more Spirit Lanterns · next daily quests in %d h %02d min",
+        hours < 1e4 and string.format("%.0f", hours) or "over 10000",
+        autopilot.lanternsNeeded(cost, held, (autopilot.rate.perHour or 0) * autopilot.targetHours, 60),
+        math.floor(left / 3600), math.floor(left % 3600 / 60))
+end
+
+function autopilot.tick(token)
+    autopilot.checkOwner()
+    if farm.botCheckActive then autopilot.setStatus("Paused: human check, please answer it") return end
+    local profile = cosmetics.getProfile()
+    if not profile then autopilot.setStatus("Waiting for the game profile") return end
+    local config = autopilot.modules()
+    local held = chomp.getCalories() or tonumber(profile.Calories) or 0
+    local rebirths = tonumber(profile.Rebirths) or 0
+    autopilot.trackRate(held)
+
+    local wantRebirth = autopilot.rebirth and (autopilot.stopAt <= 0 or rebirths < autopilot.stopAt)
+    local need = wantRebirth and config.GetRebirthRequirement(rebirths, nil, profile.SpiritLanterns) or nil
+
+    autopilot.rebirthReady = need ~= nil and held >= need and autopilot.fails < autopilot.MAX_FAILS
+        and os.clock() >= autopilot.rebirthRetryAt and (tonumber(plr:GetAttribute("CowAuctionHeld")) or 0) <= 0
+    if rafting.voyage or rafting.onTeam() then autopilot.gear.boatOutAt = os.clock() end
+    autopilot.gear.due = autopilot.gearDue(profile, require(cowGame.Shared.CraftingConfig))
+    if fieldraid.inRaid() then autopilot.mine.raided = true end
+    autopilot.dailiesDue = dailies.waiting()
+    autopilot.mine.due = autopilot.mineDue(profile.Materials or {})
+    local waitNote = autopilot.checkLanternWait(profile, held, need)
+    autopilot.raftFirst = autopilot.lanternWait and autopilot.filler == "Field Raid" and autopilot.raftDue(profile)
+    if os.clock() - autopilot.startedAt < 5 then autopilot.setStatus("Starting") return end -- saved settings still loading
+    -- A voyage nobody steers (the hub was reloaded mid-river) would keep the cow on the raft team for good
+    if rafting.onTeam() and not rafting.enabled and not rafting.voyage and autopilot.filler ~= "Keep Current"
+        and os.clock() >= (autopilot.orphanRaftAt or 0) then
+        autopilot.orphanRaftAt = os.clock() + 60
+        task.spawn(rafting.endVoyage)
+    end
+    autopilot.applySettings()
+
+    local perHour = autopilot.rate.perHour
+    local summary = string.format("Rebirth %d%s · %s/hr · %d Spirit Lanterns, %d lit · %d rebirths this session", rebirths,
+        need and string.format(" · %s / %s", formatCompact(held), formatCompact(need)) or "",
+        perHour and formatCompact(perHour) or "measuring", luckyCrates.count(profile.Materials or {}, "SpiritLantern"),
+        tonumber(profile.SpiritLanterns) or 0, autopilot.done)
+    if waitNote then summary = waitNote .. "\n" .. summary end
+    local goals = autopilot.mineSummary(profile.Materials or {})
+    if goals ~= "" then summary ..= "\n" .. goals end
+    if autopilot.mine.note then summary ..= "\n" .. autopilot.mine.note end
+    if autopilot.gear.note then summary ..= "\n" .. autopilot.gear.note end
+
+    -- Whatever the cow is doing; not once the rebirth is affordable, as that spends and resets everything
+    if autopilot.upgrades and not autopilot.rebirthReady and not autopilot.active then autopilot.buyUpgrades(token) end
+
+    if fieldraid.inRaid() then
+        if autopilot.gear.due == autopilot.gear.ARMOR then fieldraid.leaveNow() else autopilot.watchRaid(held, need) end
+        autopilot.setStatus("Field raid (" .. tostring(fieldraid.status) .. ")\n" .. summary)
+        return
+    end
+    local busy = autopilot.busyReason()
+    if busy then autopilot.setStatus("Waiting: " .. busy .. "\n" .. summary) return end
+
+    if autopilot.gear.due and autopilot.claim("gear") then
+        local what = autopilot.gear.due
+        autopilot.gear.running, autopilot.gear.status = true, what
+        hub.spawn(function() autopilot.gearTrip(token, what) end)
+        return
+    end
+    if autopilot.aura then autopilot.spendAura(token) end
+    -- Only while the cow is free: the game refuses a lantern in the middle of mining or a caravan
+    while need and autopilot.lanterns and not autopilot.rebirthReady and autopilot.alive(token) and not autopilot.busyReason()
+        and autopilot.lightLantern(cosmetics.getProfile() or profile, held) do task.wait(0.5) end
+    if autopilot.rebirthReady then autopilot.doRebirth(token, profile) return end
+    if need and held >= need then
+        -- Can't rebirth right now: say why and farm on
+        if (tonumber(plr:GetAttribute("CowAuctionHeld")) or 0) > 0 then
+            -- Rebirthing spends everything held, so let the auction settle first
+            summary = "Rebirth ready, waiting: Calories held in an auction bid\n" .. summary
+        elseif autopilot.fails >= autopilot.MAX_FAILS then
+            summary = "Rebirth keeps failing; restart Autopilot to retry\n" .. summary
+        else
+            summary = "Rebirth failed, retrying soon\n" .. summary
+        end
+    end
+    if autopilot.mine.due and autopilot.nextUp() == "resource farming" and autopilot.claim("resources") then
+        autopilot.mine.running, autopilot.mine.due = true, false
+        autopilot.mine.status = "mining"
+        hub.spawn(function() autopilot.minePass(token) end)
+        return
+    end
+    local first = autopilot.nextUp()
+    if (first == autopilot.RAFTS or autopilot.filler == "River Rafting" and not first and autopilot.raftDue(profile)) and autopilot.claim("rafting") then
+        hub.spawn(function() autopilot.raftTrip(token) end)
+        return
+    end
+    autopilot.setStatus("Farming (" .. autopilot.filler .. ")\n" .. (autopilot.raft.last and autopilot.raft.last .. "\n" or "") .. summary)
+end
+
+function autopilot.raftDue(profile)
+    local rafts = profile.Rafting
+    return not rafting.voyage and os.clock() >= autopilot.raft.retryAt
+        and type(rafts) == "table" and type(rafts.Raft) == "table"
+end
+
+-- River Rafting filler: one voyage at a time, so everything that goes first gets its turn in between
+function autopilot.raftTrip(token)
+    local r = autopilot.raft
+    local ok, sailed, why, chests = pcall(rafting.runVoyage, {
+        fallback = dailies.RAFT_SITES, -- no site picked in the Rafting tab
+        alive = function() return autopilot.alive(token) end,
+    })
+    if ok and sailed then
+        r.fails, r.done = 0, r.done + 1
+        r.last = string.format("Voyage %d: %d chests, %s", r.done, chests or 0, tostring(why))
+    else
+        r.fails += 1
+        r.retryAt = os.clock() + (r.fails % 3 == 0 and 600 or 20)
+        r.last = "Voyage failed: " .. tostring(ok and why or sailed)
+    end
+    autopilot.mine.raided = true
+    fieldraid.returnedAt = os.clock()
+    autopilot.release("rafting")
+end
+
+function autopilot.start()
+    if autopilot.running then return end
+    autopilot.running = true
+    autopilot.fails, autopilot.rebirthRetryAt, autopilot.lanternsBroken = 0, 0, false
+    autopilot.startedAt, autopilot.owner = os.clock(), nil
+    local token = {}
+    _G.CowHubAutopilotToken = token
+    hub.spawn(function()
+        while autopilot.alive(token) do
+            local ok, err = pcall(autopilot.tick, token)
+            if not ok then autopilot.setStatus("Error: " .. tostring(err)) end
+            task.wait(1)
+        end
+    end)
+end
+
+-- Off hands every setting back the way the user had it
+function autopilot.stop()
+    if not autopilot.running then return end
+    autopilot.running, autopilot.rebirthReady, autopilot.owner = false, false, nil
+    autopilot.lanternWait, autopilot.raftFirst = false, false
+    _G.CowHubAutopilotToken = nil
+    autopilot.restoreSettings()
+    autopilot.setStatus("Idle")
+end
+
+_G.CowHubAutopilot = autopilot -- debug handle (executor-side tests)
+autopilot.ground = hub.ground
+_G.CowHubCaravan = caravan
+
+-- ==========================
+-- UI SETUP: Autopilot Tab
+-- ==========================
+do
+    local AutoTab = tabs.Autopilot
+
+    AutoTab:CreateSection({ Name = "Autopilot" })
+    if AutoTab.CreateParagraph then
+        pcall(function() autopilot.statusCard = AutoTab:CreateParagraph({ Title = "Autopilot", Content = autopilot.status }) end)
+    end
+
+    AutoTab:CreateToggle({
+        Name = "Enable Autopilot",
+        CurrentValue = false,
+        Flag = "Toggle_Autopilot",
+        Callback = function(Value)
+            autopilot.enabled = Value
+            if Value then autopilot.start() else autopilot.stop() end
+        end,
+    })
+
+    ui.optionDropdown(AutoTab, "Autopilot Options", "Dropdown_AutopilotOptions", {
+        { label = "Auto Upgrades", default = true, fn = function(Value) autopilot.upgrades = Value end },
+        { label = "Auto Aura", default = true, fn = function(Value) autopilot.aura = Value end },
+        { label = "Auto Dailies", default = true, fn = function(Value) autopilot.dailies = Value end },
+        { label = "Spirit Lanterns", default = true, fn = function(Value) autopilot.lanterns = Value end },
+        { label = "Caravans", default = true, fn = function(Value) autopilot.caravans = Value end },
+        { label = "Blacksmith Crates", default = true, fn = function(Value) autopilot.smith = Value end },
+    })
+
+    AutoTab:CreateSection({ Name = "Farms, First One Goes First" })
+    for _, f in ipairs({
+        { "1. Rebirth", "Rebirth", function(Value) autopilot.rebirth = Value end },
+        { "2. Mining", "Mining", function(Value) autopilot.mine.on.ore = Value end },
+        { "3. Wood", "Wood", function(Value) autopilot.mine.on.wood = Value end },
+        { "4. Fishing", "Fishing", function(Value) autopilot.mine.on.fish = Value end },
+    }) do
+        AutoTab:CreateToggle({ Name = f[1], CurrentValue = true, Flag = "Toggle_Autopilot" .. f[2], Callback = f[3] })
+    end
+
+    AutoTab:CreateDropdown({
+        Name = "Farm Between Tasks",
+        Options = { "Field Raid", "River Rafting", "Grazing", "Keep Current" },
+        CurrentOption = { "Field Raid" },
+        MultipleOptions = false,
+        Flag = "Dropdown_AutopilotFiller",
+        Callback = function(Options)
+            autopilot.filler = (type(Options) == "table" and Options[1]) or Options or "Field Raid"
+        end,
+    })
+
+    for _, group in ipairs({
+        { section = "Resource Farming", name = "Resources to Farm", flag = "Dropdown_AutopilotResources", kind = nil },
+        { section = "Wood", name = "Wood to Farm", flag = "Dropdown_AutopilotWood", kind = "wood" },
+        { section = "Fishing Materials", name = "Materials to Fish For", flag = "Dropdown_AutopilotFishing", kind = "fish" },
+    }) do
+        AutoTab:CreateSection({ Name = group.section })
+        local options = {}
+        for _, r in ipairs(autopilot.mine.RESOURCES) do
+            if r.kind == group.kind then
+                table.insert(options, { label = r.label, default = false, fn = function(Value)
+                    autopilot.mine.pick[r.id] = Value
+                    autopilot.mine.raided, autopilot.mine.mithrilAt, autopilot.mine.cut = true, -math.huge, nil -- a new pick starts with the next free moment
+                end })
+            end
+        end
+        ui.optionDropdown(AutoTab, group.name, group.flag, options)
+        for _, r in ipairs(autopilot.mine.RESOURCES) do
+            if r.kind == group.kind then
+                AutoTab:CreateInput({
+                    Name = r.label .. " Goal (0 = no limit)",
+                    CurrentValue = "0",
+                    PlaceholderText = "Stop at this many in your inventory",
+                    RemoveTextAfterFocusLost = false,
+                    Flag = "Input_AutopilotGoal_" .. r.id,
+                    Callback = function(Text)
+                        local goal = autopilot.mineGoal(Text)
+                        if goal then
+                            autopilot.mine.goal[r.id] = goal
+                        else
+                            safeNotify({ Title = "Autopilot", Content = r.label .. " goal must be a number, like 500 or 5k. Kept "
+                                .. (autopilot.mine.goal[r.id] or 0) .. ".", Duration = 5 })
+                        end
+                    end,
+                })
+            end
+        end
+    end
+
+    AutoTab:CreateSection({ Name = "Rebirth" })
+
+    AutoTab:CreateSlider({
+        Name = "Reasonable Rebirth Time (above it: lanterns, then other farms first)",
+        Range = {0.5, 24},
+        Increment = 0.5,
+        Suffix = " h",
+        CurrentValue = 3,
+        Flag = "Slider_AutopilotTargetHours",
+        Callback = function(Value) autopilot.targetHours = Value end,
+    })
+
+    AutoTab:CreateSlider({
+        Name = "Stop At Rebirth (0 = never)",
+        Range = {0, 100},
+        Increment = 1,
+        Suffix = "",
+        CurrentValue = 0,
+        Flag = "Slider_AutopilotStopAt",
+        Callback = function(Value) autopilot.stopAt = Value end,
+    })
+end
 
 -- ==========================
 -- UI SETUP: Settings Tab
@@ -17865,18 +19353,11 @@ do
         end },
     })
 
-    SettingsTab:CreateSection({ Name = "Virtual Input Spammer (0.05s CD)" })
-
-    ui.optionDropdown(SettingsTab, "Spam Keys", "Dropdown_SpamKeys", {
-        { label = "Spam [E] Key", default = false, fn = function(Value) HandleSpam("E", Value, 0.05) end },
-        { label = "Spam [Q] Key", default = false, fn = function(Value) HandleSpam("Q", Value, 0.05) end },
-    })
-
     SettingsTab:CreateSection({ Name = "Teleports" })
     do
         local TELEPORTS = {
             { "Farming Area", function() farm.teleportTo(CFrame.new(6269, 706, -185)) end },
-            { "Barn", function() caravan.teleportBarn() end },
+            { "Barn", function() task.spawn(caravan.teleportBarn) end },
             { "Town Auction", function() townAuction.teleportToStore() end },
             { "Fisherman Dock", function()
                 -- Dock end of the Fisherman's walking route; fixed fallback if the house hasn't streamed in
@@ -17936,75 +19417,6 @@ do
         })
     end)
 
-    SettingsTab:CreateSection({ Name = "Rejoin & Config" })
-
-    do
-        local row = SettingsTab:CreateGroup()
-        row:CreateButton({
-            Name = "Test Rejoin",
-            Callback = function()
-                afkRelog.triggerRejoin()
-            end,
-        })
-
-        row:CreateButton({
-            Name = "Clear Save",
-            Callback = function()
-                local deleteFn = delfile or deletefile
-                if deleteFn then
-                    pcall(function() deleteFn(afkRelog.fileName) end)
-                end
-                Window:Notify({ Title = "Cleared", Content = "Saved persistence file removed.", Duration = 2 })
-            end,
-        })
-
-        row:CreateButton({
-            Name = "Save Config",
-            Callback = function()
-                local success, err = pcall(function()
-                    return Window:Save()
-                end)
-                if success then
-                    Window:Notify({
-                        Title = "Configuration Saved",
-                        Content = "Saved current UI flags to Rayfield/Configurations/CowHub/CowHubConfig.rfld",
-                        Duration = 4,
-                        Image = 4483362458,
-                    })
-                else
-                    Window:Notify({
-                        Title = "Save Error",
-                        Content = "Failed to save configuration: " .. tostring(err),
-                        Duration = 4,
-                    })
-                end
-            end,
-        })
-
-        row:CreateButton({
-            Name = "Load Config",
-            Callback = function()
-                local success, err = pcall(function()
-                    return Window:Load()
-                end)
-                if success then
-                    Window:Notify({
-                        Title = "Configuration Loaded",
-                        Content = "Restored and applied settings from Rayfield/Configurations/CowHub/CowHubConfig.rfld",
-                        Duration = 4,
-                        Image = 4483362458,
-                    })
-                else
-                    Window:Notify({
-                        Title = "Load Error",
-                        Content = "Failed to load configuration: " .. tostring(err),
-                        Duration = 4,
-                    })
-                end
-            end,
-        })
-    end
-
     SettingsTab:CreateSection({ Name = "Debug Logs & Script Controls" })
 
     ui.optionDropdown(SettingsTab, "Debug Logs (cowhub/chomplogs, caravan)", "Dropdown_DebugLogs", {
@@ -18039,6 +19451,8 @@ do
                 pcall(_G.CowHubChompCleanup)
                 farm.autoChompMobs = false
                 farm.autoFish = false
+                autopilot.enabled = false
+                _G.CowHubAutopilotToken = nil
                 fieldraid.auto = false
                 fieldraid.smith.enabled = false
                 dailies.enabled = false
@@ -18054,9 +19468,6 @@ do
                         manatite.auto = false
                         manatite.showESP = false
                         manatite.cleanupVisuals()
-                        if manatite.anchor and root then
-                            pcall(function() root.Anchored = false end)
-                        end
                         manatite.model = nil
                         manatite.target = nil
                         manatite.payload = nil
@@ -18068,9 +19479,6 @@ do
                         mithril.auto = false
                         mithril.showESP = false
                         mithril.cleanupVisuals()
-                        if mithril.anchor and root then
-                            pcall(function() root.Anchored = false end)
-                        end
                         mithril.model = nil
                         mithril.orePart = nil
                         mithril.payload = nil
@@ -18145,9 +19553,6 @@ do
                         VirtualUser:SetKeyUp("0x65")
                     end
                 end)
-
-                spamThreads.E = spamThreads.E + 1
-                spamThreads.Q = spamThreads.Q + 1
 
                 for _, conn in ipairs(auction.connections) do
                     if conn and conn.Disconnect then

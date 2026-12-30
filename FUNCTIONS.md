@@ -82,8 +82,8 @@ Primary CowHub script containing autofarm engines, mining, dodging, auction scan
 | [2931](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L2931) | `cache.getCleanGrassName(nodeName)` | Strips numerical suffixes from grass model names. |
 | [2954](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L2954) | `cache.extractGrassNodeId(target)` | Extracts node ID from interaction target instance. |
 | [2979](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L2979) | `cache.getMobPayload(mobName)` | Retrieves cached network attack payload table for mob species. |
-| [preview 2216](file:///Users/jsph/cowhub/luascripts/preview.lua#L2216) | `chomp.log(event, data)` | **Staging only.** Buffers a debug JSON line while Chomp Debug Log is on. Stripped from cowhub.lua by `scripts/promote-preview.py`. |
-| [preview 2225](file:///Users/jsph/cowhub/luascripts/preview.lua#L2225) | `chomp.flushLog(force)` | **Staging only.** Writes buffered debug lines to `cowhub/chomplogs/` at most every 2 s. |
+| [preview 2285](file:///Users/jsph/cowhub/luascripts/preview.lua#L2285) | `chomp.log(event, data)` | **Staging only.** Buffers a debug JSON line while Chomp Debug Log is on. Stripped from cowhub.lua by `scripts/promote-preview.py`. |
+| [preview 2294](file:///Users/jsph/cowhub/luascripts/preview.lua#L2294) | `chomp.flushLog(force)` | **Staging only.** Writes buffered debug lines to `cowhub/chomplogs/` at most every 2 s. |
 | [2306](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L2306) | `chomp.serverInterval(node)` | Fastest server-accepted bite interval from live ChewCooldown / grazing multiplier (wheat & node cooldown aware). |
 | [2321](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L2321) | `chomp.getInterval(node)` | Server interval + adaptive margin, floored at the manual delay when Auto Max is off. |
 | [461](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L461) | `findGrassFolder()` | Returns the `CowVirtualGrass` folder the game targets (`CowClientGrassRenderer`). |
@@ -167,7 +167,7 @@ Primary CowHub script containing autofarm engines, mining, dodging, auction scan
 | [5063](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L5063) | `cache.sanitizeMemory(now)` | Runs periodic garbage collection and clears stale cache references. |
 | [5125](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L5125) | `aerial.process(now, rootPos)` | Maintains emergency aerial hover position during low health. |
 | [5159](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L5159) | `aerial.checkHealth(now, rootPos)` | Evaluates player heart drops to trigger aerial retreat. |
-| [preview 5220](file:///Users/jsph/cowhub/luascripts/preview.lua#L5220) | `dodge.nearestMob(pos, maxDistSq)` | Nearest alive aura mob, the flee origin for damage-only retreats; staging only (Plan 1.10). |
+| [preview 5264](file:///Users/jsph/cowhub/luascripts/preview.lua#L5264) | `dodge.nearestMob(pos, maxDistSq)` | Nearest alive aura mob, the flee origin for damage-only retreats; staging only (Plan 1.10). |
 | [5236](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L5236) | `dodge.process(now, rootPos)` | Executes main evasion step (underground retreat, blink, or run away). |
 | [5554](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L5554) | `dodge.cleanup()` | Resets dodge state and restores original walkspeed / collision. |
 | [5599](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L5599) | `dodge.checkNearbyThreat(now, rootPos, prioritizedMobThisFrame)` | Scans 3D radius for approaching hostile mobs. |
@@ -177,8 +177,8 @@ Primary CowHub script containing autofarm engines, mining, dodging, auction scan
 | [5810](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L5810) | `farm.findClearEscapeDirection(rootPos)` | Subsystem helper / execution logic. |
 | [5856](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L5856) | `farm.isEdible(node)` | Grass node edible by the server's rule (`Available == true`) (Plan 1.7). |
 | [5898](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L5898) | `farm.findBait(rootPos, now)` | Closest GrazingBaitFind drop inside the farm radius (not over water, not skipped) (Plan 1.8). |
-| [preview 5932](file:///Users/jsph/cowhub/luascripts/preview.lua#L5932) | `farm.teleportTo(target)` | Teleport the character and re-home the autofarm anchor; staging only (Plan 1.9). |
-| [preview 5951](file:///Users/jsph/cowhub/luascripts/preview.lua#L5951) | `farm.nodeValue(node)` | Bite value: GrowthProgress × 2 when Golden; staging only (Plan 1.9). |
+| [preview 5970](file:///Users/jsph/cowhub/luascripts/preview.lua#L5970) | `farm.teleportTo(target)` | Teleport the character and re-home the autofarm anchor; staging only (Plan 1.9). |
+| [preview 5989](file:///Users/jsph/cowhub/luascripts/preview.lua#L5989) | `farm.nodeValue(node)` | Bite value: GrowthProgress × 2 when Golden; staging only (Plan 1.9). |
 | [5957](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L5957) | `farm.processMovement(dt, now, rootPos)` | Controls character movement along farming patrol path. |
 | [7827](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L7827) | `farm.processMobAura(now, rootPos)` | Dispatches auto-attacks against hostile mobs in aura range. |
 | [7939](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L7939) | `farm.processGrassChomp(now, rootPos)` | Directs raycast grass harvesting toward nearest target. |
@@ -309,6 +309,8 @@ Primary CowHub script containing autofarm engines, mining, dodging, auction scan
 | [14619](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L14619) | `rafting.onSessionEnded(reason)` | Handles voyage completion or premature termination. |
 | [14694](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L14694) | `rafting.scheduleLoopRestart()` | Single auto-loop restart: waits for the server to close the session and for a live character, starts the next voyage, retries if no session appears. |
 | [14726](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L14726) | `rafting.endVoyage()` | Cleans up rafting session and resets character state. |
+| [preview 14862](file:///Users/jsph/cowhub/luascripts/preview.lua#L14862) | `rafting.returnToLaunch(team)` | **Staging only.** Boards the raft and asks for Return until the server closes the voyage; gives up after RETURN_TRIES. |
+| [preview 15009](file:///Users/jsph/cowhub/luascripts/preview.lua#L15009) | `rafting.onTeam()` | **Staging only.** On a raft team, not counting a raft that would not return. |
 | [14762](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L14762) | `rafting.teleportToRaftYard()` | Teleports player character to Fjord rafting entrance. |
 | [14771](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L14771) | `rafting.teleportToDeck()` | Teleports character onto raft deck safely. |
 | [14781](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L14781) | `rafting.initClientListener()` | Hooks server network events for rafting snapshots. |
@@ -366,9 +368,56 @@ Primary CowHub script containing autofarm engines, mining, dodging, auction scan
 | [7650](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L7650) | `fieldraid.smithReach(pos, range, label)` | Gets within range: opt-in teleport, else walk when close. |
 | [7672](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L7672) | `fieldraid.smithReturn()` | Teleports back to where the shift started. |
 | [7681](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L7681) | `fieldraid.smithTick()` | Walk-by shift dialogue: Status → Accept → Hammer (anvil) → Turn in; never walks the cow. |
+| [preview 7743](file:///Users/jsph/cowhub/luascripts/preview.lua#L7743) | `fieldraid.smithDue()` | **Staging only.** Is a Blacksmith shift left this Day, and seconds left for it. |
+| [preview 6644](file:///Users/jsph/cowhub/luascripts/preview.lua#L6644) | `fieldraid.leaveNow()` | **Staging only.** Quick Leave, at most once every 3 s. |
 | [7810](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L7810) | `fieldraid.smithStart()` | Starts the tokened smith loop. |
 | [17795](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L17795) | `fieldraid.setFlag(flag, on)` | Sets a Rayfield flag (debug handle). |
 | [17799](file:///Users/jsph/cowhub/luascripts/cowhub.lua#L17799) | `fieldraid.setOption(label, on)` | Sets one Raid Options dropdown entry (debug handle). |
+| [preview 17826](file:///Users/jsph/cowhub/luascripts/preview.lua#L17826) | `autopilot.upgradePlan(upgradeConfig, levels, held, limit)` | **Staging only.** Next upgrades to buy, cheapest first, within the held Calories. |
+| [preview 17846](file:///Users/jsph/cowhub/luascripts/preview.lua#L17846) | `autopilot.lanternsNeeded(cost, held, budget, owned)` | **Staging only.** Fewest Spirit Lanterns that bring the next rebirth within budget; 0 = none or keep saving. |
+| [preview 17867](file:///Users/jsph/cowhub/luascripts/preview.lua#L17867) | `autopilot.setStatus(text)` | **Staging only.** Updates the Autopilot status card. |
+| [preview 17880](file:///Users/jsph/cowhub/luascripts/preview.lua#L17880) | `autopilot.modules()` | **Staging only.** Requires and caches the game's Config, UpgradeConfig and AuraConfig. |
+| [preview 17890](file:///Users/jsph/cowhub/luascripts/preview.lua#L17890) | `autopilot.alive(token)` | **Staging only.** True while this Autopilot loop is the current one. |
+| [preview 17895](file:///Users/jsph/cowhub/luascripts/preview.lua#L17895) | `autopilot.waitFor(seconds, cond)` | **Staging only.** Polls a condition; false on timeout or as soon as a human check starts. |
+| [preview 17905](file:///Users/jsph/cowhub/luascripts/preview.lua#L17905) | `autopilot.presentation()` | **Staging only.** Reads the game UI store's Presentation state. |
+| [preview 17912](file:///Users/jsph/cowhub/luascripts/preview.lua#L17912) | `autopilot.busyReason()` | **Staging only.** Why the cow can't be taken over right now, or nil. |
+| [preview 17932](file:///Users/jsph/cowhub/luascripts/preview.lua#L17932) | `autopilot.trackRate(held)` | **Staging only.** Measures Calories earned per hour from all sources. |
+| [preview 17944](file:///Users/jsph/cowhub/luascripts/preview.lua#L17944) | `autopilot.buyUpgrades(token)` | **Staging only.** Max every upgrade as fast as Calories allow, in bursts of 25, in raids too. |
+| [preview 17974](file:///Users/jsph/cowhub/luascripts/preview.lua#L17974) | `autopilot.spendAura(token)` | **Staging only.** Spends free aura points in AURAS order. |
+| [preview 18007](file:///Users/jsph/cowhub/luascripts/preview.lua#L18007) | `autopilot.lightLantern(profile, held)` | **Staging only.** Lights one Spirit Lantern when it brings the rebirth within the target time. |
+| [preview 18039](file:///Users/jsph/cowhub/luascripts/preview.lua#L18039) | `autopilot.closeAuraBook()` | **Staging only.** Closes the Aura page the game opens after a rebirth. |
+| [preview 18051](file:///Users/jsph/cowhub/luascripts/preview.lua#L18051) | `autopilot.rebirthTrip(token, before)` | **Staging only.** Barn teleport, RebirthRequest, ceremony wait, aura points. |
+| [preview 18080](file:///Users/jsph/cowhub/luascripts/preview.lua#L18080) | `autopilot.doRebirth(token, profile)` | **Staging only.** Holds the cow for the barn trip, returns it and tracks failures. |
+| [preview 18117](file:///Users/jsph/cowhub/luascripts/preview.lua#L18117) | `autopilot.watchRaid(held, need)` | **Staging only.** Ends a raid once the rebirth is covered the time cap is hit, or the Blacksmith is about to close. |
+| [preview 18801](file:///Users/jsph/cowhub/luascripts/preview.lua#L18801) | `autopilot.holder()` | **Staging only.** Which farm has the cow, from live state first and the claim second. |
+| [preview 18815](file:///Users/jsph/cowhub/luascripts/preview.lua#L18815) | `autopilot.claim(who)` | **Staging only.** Takes the cow for one farm; false while another has it. Never yields. |
+| [preview 18823](file:///Users/jsph/cowhub/luascripts/preview.lua#L18823) | `autopilot.release(who)` | **Staging only.** Gives the cow back; only the holder can. |
+| [preview 18841](file:///Users/jsph/cowhub/luascripts/preview.lua#L18841) | `autopilot.checkOwner()` | **Staging only.** Drops the claim of a farm that was switched off or crashed. |
+| [preview 18168](file:///Users/jsph/cowhub/luascripts/preview.lua#L18168) | `autopilot.mineGoal(text)` | **Staging only.** Goal field text to a number (`5k`, `1,500`; blank = 0 = no limit); nil if it is not one. |
+| [preview 18182](file:///Users/jsph/cowhub/luascripts/preview.lua#L18182) | `autopilot.mineNeeds(id, mats)` | **Staging only.** Is this resource picked and below its goal? |
+| [preview 18188](file:///Users/jsph/cowhub/luascripts/preview.lua#L18188) | `autopilot.mineDue(mats)` | **Staging only.** Is a resource cycle due (something needed, a raid since the last one, Mithril respawned)? |
+| [preview 18199](file:///Users/jsph/cowhub/luascripts/preview.lua#L18199) | `autopilot.mineSummary(mats)` | **Staging only.** "Mithril Ore 68/100" per picked resource, for the status card. |
+| [preview 18211](file:///Users/jsph/cowhub/luascripts/preview.lua#L18211) | `autopilot.mineNodes(id)` | **Staging only.** Every node model of one resource, streamed in or not. |
+| [preview 18222](file:///Users/jsph/cowhub/luascripts/preview.lua#L18222) | `autopilot.mineNode(id, model, go)` | **Staging only.** Teleport to one node, wait for it to stream in, bite until it is gone. |
+| [preview 18263](file:///Users/jsph/cowhub/luascripts/preview.lua#L18263) | `autopilot.mineResource(r, go)` | **Staging only.** Every node of one resource, nearest first, until its goal. |
+| [preview 18545](file:///Users/jsph/cowhub/luascripts/preview.lua#L18545) | `autopilot.minePass(token)` | **Staging only.** One cycle over all needed resources, then the cow goes back. |
+| [preview 18442](file:///Users/jsph/cowhub/luascripts/preview.lua#L18442) | `autopilot.onFishing(a)` | **Staging only.** Server replies to a cast: casting, result, denied, cancelled. |
+| [preview 18465](file:///Users/jsph/cowhub/luascripts/preview.lua#L18465) | `autopilot.fishingSpot()` | **Staging only.** Nearest active fishing spot, and how many are loaded. |
+| [preview 18480](file:///Users/jsph/cowhub/luascripts/preview.lua#L18480) | `autopilot.fishSession(go)` | **Staging only.** Fish until every picked fishing goal is met; one cast at a time, hops to active spots. |
+| [preview 18847](file:///Users/jsph/cowhub/luascripts/preview.lua#L18847) | `autopilot.nextUp()` | **Staging only.** Caravan, rebirth, Blacksmith shift or resource farming waiting to go before the next raid or dailies. |
+| [preview 16477](file:///Users/jsph/cowhub/luascripts/preview.lua#L16477) | `dailies.stopFishing()` | **Staging only.** Stops the daily fishing and waits for the last cast to land. |
+| [preview 18861](file:///Users/jsph/cowhub/luascripts/preview.lua#L18861) | `autopilot.wanted()` | **Staging only.** The settings Autopilot runs the hub with. |
+| [preview 18906](file:///Users/jsph/cowhub/luascripts/preview.lua#L18906) | `autopilot.readSetting(e)` | **Staging only.** Current value of one managed toggle or dropdown entry. |
+| [preview 18911](file:///Users/jsph/cowhub/luascripts/preview.lua#L18911) | `autopilot.writeSetting(e, value)` | **Staging only.** Sets one managed toggle or dropdown entry. |
+| [preview 18915](file:///Users/jsph/cowhub/luascripts/preview.lua#L18915) | `autopilot.settingKey(e)` | **Staging only.** Key of a managed setting in the saved file. |
+| [preview 18918](file:///Users/jsph/cowhub/luascripts/preview.lua#L18918) | `autopilot.loadSettings()` | **Staging only.** Loads the user's own settings saved before Autopilot took over. |
+| [preview 18933](file:///Users/jsph/cowhub/luascripts/preview.lua#L18933) | `autopilot.storeSettings()` | **Staging only.** Saves them to `cowhub/AutopilotSettings.json`. |
+| [preview 18940](file:///Users/jsph/cowhub/luascripts/preview.lua#L18940) | `autopilot.restoreSetting(e)` | **Staging only.** Puts one user setting back, through the daily queue's resume list while it is paused. |
+| [preview 18956](file:///Users/jsph/cowhub/luascripts/preview.lua#L18956) | `autopilot.applySettings()` | **Staging only.** Saves the user's settings, then keeps the hub on Autopilot's. |
+| [preview 19000](file:///Users/jsph/cowhub/luascripts/preview.lua#L19000) | `autopilot.restoreSettings()` | **Staging only.** Hands every setting back when Autopilot stops. |
+| [preview 19037](file:///Users/jsph/cowhub/luascripts/preview.lua#L19037) | `autopilot.tick(token)` | **Staging only.** One scheduler step. |
+| [preview 19152](file:///Users/jsph/cowhub/luascripts/preview.lua#L19152) | `autopilot.start()` | **Staging only.** Starts the Autopilot loop. |
+| [preview 19169](file:///Users/jsph/cowhub/luascripts/preview.lua#L19169) | `autopilot.stop()` | **Staging only.** Stops the loop and restores the user's settings. |
 
 ---
 

@@ -60,3 +60,15 @@ updated: 2026-11-03T00:00:00Z
 
 **Plans:**
 - [ ] Plan 3.1: UAT checklist (checkpoint:human-verify)
+
+### Phase 7: Autopilot (whole-game automation)
+**Status:** 🧪 Plans 7.1-7.5 built, live tests pending
+**Objective:** One scheduler that owns the cow and runs every farm in turn.
+
+**Plans:**
+- [ ] Plan 7.1: Autopilot + rebirth + Spirit Lanterns (built; UAT pending)
+- [ ] Plan 7.2: Resource goals, Mithril between raids (built; UAT pending)
+- [ ] Plan 7.3: Fishing goals and spot hopping (built; UAT pending)
+- [ ] Plan 7.4: Safe teleports, wood, gear replacement (built; UAT pending)
+- [ ] Plan 7.5: Unattended rafting, daily queue at the new day (five voyages in a row passed on 2026-12-29; new-day start pending)
+- [ ] Plan 7.6: Daily quests checked on three days
