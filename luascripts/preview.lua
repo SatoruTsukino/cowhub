@@ -1,4 +1,5 @@
--- Cow Hub [7a928ab] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
+-- @file 00-boot.lua
+-- Cow Hub [f446601] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
 -- Optimized for high framerates, zero-allocation math, memory safety, and executor stability.
 
 if not game:IsLoaded() then
@@ -140,7 +141,7 @@ do
 end
 
 local Window = Rayfield:CreateWindow({
-    Name = "Cow Hub [7a928ab]",
+    Name = "Cow Hub [f446601]",
     Subtitle = "by Gemini & I",
     showIconOnly = true,
     theme = "frost",
@@ -160,6 +161,7 @@ for _, name in ipairs({ "Autopilot", "Farm", "Auction", "Rafting", "Raids", "Dai
     tabs[name] = Window:CreateTab({ Name = name, Icon = 4483362458 })
 end
 
+-- @file 01-ui-helpers.lua
 -- ==========================
 -- OPTION DROPDOWNS (one multi-select dropdown in place of a cluster of on/off toggles)
 -- ==========================
@@ -230,6 +232,7 @@ local function safeNotify(opts)
     end)
 end
 
+-- @file 02-core.lua
 -- ==========================
 -- SERVICES & FAST LOCAL APIS
 -- ==========================
@@ -573,6 +576,7 @@ do
     table.insert(scriptConnections, charConn)
 end
 
+-- @file 03-state.lua
 -- ==========================
 -- ==========================
 -- STATE TABLES (Grouped for Luau register optimization < 200 limit)
@@ -1078,6 +1082,7 @@ local fps = {
 }
 local HeartbeatConnection = nil
 
+-- @file 04-map-optimizer.lua
 -- ==========================
 -- MAP & ASSET OPTIMIZER (Anti-Lag, Potato Mode & Streaming Watcher)
 -- ==========================
@@ -1427,6 +1432,7 @@ local httpRequest = (request or http_request or (http and http.request) or (syn 
 -- FPS Variables
 
 
+-- @file 05-files-settings.lua
 -- ==========================
 -- FILE SAVING SYSTEM
 -- ==========================
@@ -1608,6 +1614,7 @@ end
 
 settings.load()
 
+-- @file 06-relog.lua
 -- ==========================
 -- 6-HOUR AFK AUTO-REJOIN & STATE PERSISTENCE SYSTEM
 -- ==========================
@@ -2000,6 +2007,7 @@ function afkRelog.updateUI()
     end)
 end
 
+-- @file 07-spider-log.lua
 -- ==========================
 -- SPIDER IDENTIFIER LOGGER & CACHE (JSON Persistence in Workspace)
 -- ==========================
@@ -2315,6 +2323,7 @@ pcall(function()
     end
 end)
 
+-- @file 10-chomp.lua
 -- ==========================
 -- CHOMP MODULE (grass bite pacing: Remote auto-max / Natural E-key graze)
 -- Interval mirrors InputController:_chewCooldown:
@@ -2798,6 +2807,7 @@ _G.CowHubChompCleanup = function()
     chomp.flushLog(true)
 end
 
+-- @file 11-cache.lua
 -- ==========================
 -- BOT CHECK PAUSE (game human-check active -> halt all farm actions)
 -- ==========================
@@ -3110,6 +3120,7 @@ function cache.cleanupNodeBlacklist(now)
     end
 end
 
+-- @file 12-manatite.lua
 -- ==========================
 -- MANATITE CLUSTERS & SEA MAZE HELPERS
 -- ==========================
@@ -3326,6 +3337,7 @@ function manatite.getGrazeTargetYield(target, model)
     return 0, false
 end
 
+-- @file 13-mob-sense.lua
 local isPositionNearThreatMob
 do
     local function isOreAvailable(targetPart, model, checkYield)
@@ -4180,6 +4192,7 @@ function dodge.findSafeDodgePosition(originPos, preCFrame, away2D, maxDist, pref
     return nil, 0, nil
 end
 
+-- @file 14-spiders.lua
 -- Simulates an interaction keypress ('E') without blocking the render/heartbeat loop
 local function pressE()
     if cache.isEPressed then return end
@@ -4408,6 +4421,7 @@ function dodge.collectSpidersFromChamber(chamber)
     end
 end
 
+-- @file 15-fishing.lua
 -- ==========================
 -- FISHING RIPPLE TRACKING (Zero Allocation & Leak-Free)
 -- ==========================
@@ -4812,6 +4826,7 @@ do
     end
 end
 
+-- @file 16-ore-esp.lua
 -- ==========================
 -- MANATITE ESP VISUALIZER
 -- ==========================
@@ -5027,6 +5042,7 @@ local function formatCompact(n)
     end
 end
 
+-- @file 17-live-auction.lua
 -- ==========================
 -- LIVE AUCTION HOUSE DISPLAY
 -- ==========================
@@ -5200,6 +5216,7 @@ function cache.sanitizeMemory(now)
     end
 end
 
+-- @file 20-dodge.lua
 -- ==========================
 -- MAIN ENGINE HEARTBEAT LOOP
 -- ==========================
@@ -5752,6 +5769,7 @@ function dodge.checkNearbyThreat(now, rootPos, prioritizedMobThisFrame)
     return hasNearbyThreat
 end
 
+-- @file 21-movement.lua
 -- Checks if a part represents a solid physical barrier (wall, building, fence, rock)
 function farm.isSolidObstacle(instance)
     if not instance or not instance:IsA("BasePart") then return false end
@@ -6279,6 +6297,7 @@ function farm.processMovement(dt, now, rootPos)
     end
 end
 
+-- @file 30-fieldraid.lua
 -- ==========================
 -- FIELD RAID ENGINE (North River raid: wheat, raid mobs, chests, bank & restart)
 -- ==========================
@@ -6857,6 +6876,7 @@ function fieldraid.stopWalk()
     end
 end
 
+-- @file 31-fieldraid-run.lua
 -- Raid arenas are separate models (PrivateFieldRaids, FR<course id>, ...) at different X offsets:
 -- the cow's arena is the one (with HarvestLandings) whose pivot is nearest the cow
 function fieldraid.arena()
@@ -7222,6 +7242,7 @@ function fieldraid.huntOgre(now, rootPos)
     return true
 end
 
+-- @file 32-fieldraid-xp.lua
 -- ==========================
 -- XP FOCUS (port of field_raid_xp.lua Rush & Reset: blitz to F10, best XP/s target, marginal exit)
 -- ==========================
@@ -7688,6 +7709,7 @@ do
     end
 end
 
+-- @file 33-blacksmith.lua
 -- ==========================
 -- BLACKSMITH ANVIL SHIFT (part-time job: accept, 5 strikes, turn in)
 -- ==========================
@@ -7966,6 +7988,7 @@ function fieldraid.smithStart()
     end)
 end
 
+-- @file 34-farm-steps.lua
 function farm.processMobAura(now, rootPos)
     local auraOrigin = dodge.isUnderground and (dodge.lastSurfacePos or rootPos) or rootPos
     local closestMob = nil
@@ -8356,6 +8379,7 @@ do
     end
 end
 
+-- @file 35-main-loop.lua
 -- ==========================
 -- MAIN ENGINE HEARTBEAT LOOP (Concise Dispatcher)
 -- ==========================
@@ -8508,6 +8532,7 @@ function updateHeartbeatConnection()
     end
 end
 
+-- @file 40-ui-farm.lua
 -- ==========================
 -- UI SETUP: Main Farming Tab
 -- ==========================
@@ -8943,6 +8968,7 @@ do
 end
 
 
+-- @file 41-ui-ore.lua
 -- ==========================
 -- UI SETUP: Farm -> Ore Farm (Manatite or Mithril; they never run together)
 -- ==========================
@@ -9096,6 +9122,7 @@ do
     -- STAGING ONLY END
 end
 
+-- @file 42-ui-scanner.lua
 -- ==========================
 -- UI SETUP: Scanner Tab
 -- ==========================
@@ -9762,6 +9789,7 @@ do
     })
 end
 
+-- @file 43-town-auction.lua
 -- ==========================
 -- TOWN AUCTION LOGIC & UI SETUP
 -- ==========================
@@ -10727,6 +10755,7 @@ task.spawn(function()
     townAuction.fetchSnapshot(false)
 end)
 
+-- @file 50-rafting-sites.lua
 -- ==========================
 -- FJORD RAFTING AUTOMATION SYSTEM
 -- ==========================
@@ -11197,6 +11226,7 @@ getReachIndex = function(posX)
     return rd.maxReach
 end
 
+-- @file 51-rafting-channels.lua
 local getDownstreamChannelZ, zoneSites, siteZoneMap, siteCorridors
 do
     local reachChannelZ = {
@@ -12203,6 +12233,7 @@ function rafting.getRiverTargetZ(posX, currentZ, clearances)
     return channelBaselineZ
 end
 
+-- @file 52-rafting-boarding.lua
 local naturalWalkTo
 do
     local function walkToPosition(targetPos, timeout, stopDistance)
@@ -12817,6 +12848,7 @@ function rafting.pollRewardGuiUntilDismissed(timeoutSecs, force)
     end)
 end
 
+-- @file 53-prompts-ground.lua
 -- PROMPT DISMISS BEGIN (scripts/test_autopilot.py runs this block with stubs)
 -- Windows the game opens by itself: quest offers, feedback, update notes, invites. Only their "no" button is
 -- pressed, never one that accepts, buys, joins or sends something.
@@ -13050,6 +13082,7 @@ task.spawn(function()
     end
 end)
 
+-- @file 54-rafting-loot.lua
 function rafting.lootSingleSite(targetSite)
     if not root or not targetSite or rafting.cancelLooting or rafting.isEndingVoyage then return false end
     local landPos = targetSite.LandPos or Vector3.new((targetSite.MinX + targetSite.MaxX) * 0.5, targetSite.FloorY + 2.5, (targetSite.MinZ + targetSite.MaxZ) * 0.5)
@@ -13578,6 +13611,7 @@ end
 
 rafting.lootSiteChest = rafting.lootReachChests
 
+-- @file 55-rafting-telemetry.lua
 -- Voyage telemetry: appends to a workspace file so a crash, sink or logger backlog cannot lose the record.
 -- Lines are "S,..." for samples (see the header line) and "E,..." for events.
 rafting.telemetry = {
@@ -13811,6 +13845,7 @@ function rafting.surveyFacades()
     end
 end
 
+-- @file 56-rafting-steering.lua
 function rafting.handleSnapshot(payload)
     if not payload or type(payload) ~= "table" then return end
     -- The server has closed this session; its late snapshots would restart steering on a finished voyage
@@ -14605,6 +14640,7 @@ function rafting.stepSteeringAnimation(dt)
     end
 end
 
+-- @file 57-rafting-voyage.lua
 function rafting.getLaunchTarget()
     local fjord = workspace:FindFirstChild("FjordRafting") or (workspace:FindFirstChild("CowWorld") and workspace.CowWorld:FindFirstChild("FjordRafting"))
     if fjord then
@@ -15219,6 +15255,7 @@ function rafting.cleanup()
 end
 _G.CowHubRaftingCleanup = rafting.cleanup
 
+-- @file 58-ui-rafting.lua
 -- ==========================
 -- UI SETUP: Fjord Rafting Tab
 -- ==========================
@@ -15523,6 +15560,7 @@ do
     -- STAGING ONLY END
 end
 
+-- @file 60-caravan.lua
 -- ==========================
 -- CARAVAN RAID (Plan 1.3; proven in luascripts/caravan_autofarm.lua, UAT runs 1-5)
 -- Scare the guide with moos until it stops, hold-kick every crate, graze one barrel at a time,
@@ -16361,6 +16399,7 @@ do
     end
 end
 
+-- @file 61-dailies.lua
 -- ==========================
 -- DAILIES: queued daily gift, Large Cookie, Furniture Store gift chest, Fisherman / Sly Moon daily quests,
 -- quest reward boxes. While the queue has work, other automation is paused and restored afterwards.
@@ -16934,6 +16973,7 @@ function dailies.start()
     end)
 end
 
+-- @file 62-crates-ui-dailies.lua
 -- ==========================
 -- LUCKY CRATE OPENER: opens the selected crates only while Lucky Skies AND Barnyard Bonus are both
 -- active (crate rolls use luck). Own loop, not the daily queue: waiting for luck must never hold farms paused.
@@ -17121,6 +17161,7 @@ do
     })
 end
 
+-- @file 63-bakehouse.lua
 -- ==========================
 -- NORTH RIVER BAKEHOUSE (Auto Bread Maker)
 -- ==========================
@@ -17709,6 +17750,7 @@ do
     })
 end
 
+-- @file 64-ui-raids.lua
 -- ==========================
 -- UI SETUP: Field Raid Tab
 -- ==========================
@@ -17824,6 +17866,7 @@ end
 
 _G.CowHubFieldRaid = fieldraid -- debug handle (executor-side tests)
 
+-- @file 70-autopilot.lua
 -- ==========================
 -- AUTOPILOT (Plan 7.1): one loop that decides what the cow does next. Filler farm (field raid or grazing)
 -- runs until a rebirth is ready; upgrades (maxed first), aura points and Spirit Lanterns are spent on the way.
@@ -18181,6 +18224,7 @@ function autopilot.grazeClearing()
     farm.anchorPos = spot
 end
 
+-- @file 71-autopilot-mine.lua
 -- AUTOPILOT MINE BEGIN (scripts/test_autopilot.py runs this block with stubs)
 -- In farming order: ores (rarest first), wood, fishing
 autopilot.mine.RESOURCES = {
@@ -18708,6 +18752,7 @@ function autopilot.minePass(token)
     autopilot.release("resources")
 end
 
+-- @file 72-autopilot-gear.lua
 -- AUTOPILOT GEAR BEGIN (scripts/test_autopilot.py runs this block with stubs)
 -- The crafts that turn `mats` into one `id`, in order, bars and ingots included; or nil and what is missing
 function autopilot.craftPlan(recipes, order, mats, id)
@@ -19051,6 +19096,7 @@ function autopilot.gearTrip(token, what)
     autopilot.release("gear")
 end
 
+-- @file 73-autopilot-settings.lua
 -- AUTOPILOT LOCK BEGIN (scripts/test_autopilot.py runs this block with stubs)
 -- One farm has the cow at a time. Each claims it before its first move and releases it after its last one.
 -- Claiming never yields, so two farms can't both succeed. Without Autopilot there is no lock.
@@ -19275,6 +19321,7 @@ end
 
 -- AUTOPILOT SETTINGS END
 
+-- @file 74-autopilot-loop.lua
 -- Is the rebirth too far off? Looked at again every second, so a new lantern counts as soon as it is there.
 -- Returns the line for the status card. Without lanterns, or with the quest boxes that hold them never done or opened, there is nothing to wait for.
 function autopilot.checkLanternWait(profile, held, need)
@@ -19492,6 +19539,7 @@ _G.CowHubAutopilot = autopilot -- debug handle (executor-side tests)
 autopilot.ground = hub.ground
 _G.CowHubCaravan = caravan
 
+-- @file 75-ui-autopilot.lua
 -- ==========================
 -- UI SETUP: Autopilot Tab
 -- ==========================
@@ -19618,6 +19666,7 @@ do
     })
 end
 
+-- @file 80-ui-settings.lua
 -- ==========================
 -- UI SETUP: Settings Tab
 -- ==========================
@@ -19946,3 +19995,4 @@ end
 -- ==========================
 afkRelog.startTimer()
 afkRelog.checkAndResumeState()
+-- @build fe85c5a1fe6c5b1d

@@ -18,3 +18,6 @@
 4. **Promotion:**
    - Promote with `python3 scripts/promote-preview.py`. It copies `preview.lua` to `cowhub.lua` at parity, changing only the theme to `"rose"` and the self-reload links to `cowhub.lua` (the chomp debug log stays, off by default).
    - Run the Luau compile and register checks on `cowhub.lua` afterwards.
+
+5. **Source:**
+   - `preview.lua` is built from `src/hub/*.lua` (`python3 scripts/hub.py build`). Edit the source files, never `preview.lua`.

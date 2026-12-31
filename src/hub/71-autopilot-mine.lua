@@ -1,0 +1,527 @@
+-- AUTOPILOT MINE BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- In farming order: ores (rarest first), wood, fishing
+autopilot.mine.RESOURCES = {
+    { id = "MithrilOre", label = "Mithril Ore" },
+    { id = "GoldOre", label = "Gold Ore" },
+    { id = "ManatiteCrystal", label = "Manatite Crystals" },
+    { id = "CrazyCoal", label = "Crazy Coal" },
+    { id = "PigIron", label = "Pig Iron" },
+    { id = "CowCopper", label = "Cow Copper" },
+    { id = "FjordenBluwoodLogs", label = "Fjorden Bluwood Logs", kind = "wood" },
+    { id = "MapleLogs", label = "Maple Logs", kind = "wood" },
+    { id = "WeepingWillowLogs", label = "Weeping Willow Logs", kind = "wood" },
+    { id = "DarkOakLogs", label = "Dark Oak Logs", kind = "wood" },
+    { id = "OakWood", label = "Oak Wood", kind = "wood" },
+    { id = "BirchWood", label = "Birch Wood", kind = "wood" },
+    { id = "SpruceWood", label = "Spruce Wood", kind = "wood" },
+    { id = "WillowWood", label = "Willow Wood", kind = "wood" },
+    { id = "Applewood", label = "Applewood", kind = "wood" },
+    { id = "Diamond", label = "Diamond", kind = "fish" },
+    { id = "Sapphire", label = "Sapphire", kind = "fish" },
+    { id = "Aquamarine", label = "Aquamarine", kind = "fish" },
+    { id = "Obsidian", label = "Obsidian", kind = "fish" },
+    { id = "Pearl", label = "Pearl", kind = "fish" },
+    { id = "GoldNugget", label = "Gold Nugget", kind = "fish" },
+    { id = "Chicken", label = "Chicken", kind = "fish" },
+    { id = "Catfish", label = "Catfish", kind = "fish" },
+    { id = "CopperIngot", label = "Copper Ingot", kind = "fish" },
+    { id = "Rubber", label = "Rubber", kind = "fish" },
+    { id = "Stone", label = "Stone", kind = "fish" },
+    { id = "Glass", label = "Glass", kind = "fish" },
+    { id = "Driftwood", label = "Driftwood", kind = "fish" },
+}
+
+-- Goal from the text field; nil = not a number
+function autopilot.mineGoal(text)
+    text = string.lower((string.gsub(tostring(text or ""), "[%s,]", "")))
+    if text == "" then return 0 end
+    local num, unit = string.match(text, "^(%d+%.?%d*)([km]?)$")
+    if not num then return nil end
+    return math.floor(tonumber(num) * (unit == "k" and 1e3 or unit == "m" and 1e6 or 1))
+end
+
+function autopilot.mineKind(id)
+    for _, r in ipairs(autopilot.mine.RESOURCES) do
+        if r.id == id then return r.kind or "ore" end
+    end
+end
+
+function autopilot.mineNeeds(id, mats)
+    if not autopilot.mine.on[autopilot.mineKind(id)] then return false end
+    if autopilot.gear.need and (autopilot.gear.need[id] or 0) > 0 then return true end
+    if not autopilot.mine.pick[id] then return false end
+    local goal = autopilot.mine.goal[id] or 0
+    return goal <= 0 or luckyCrates.count(mats, id) < goal
+end
+
+-- The next armor needs ores, and no Mithril: nothing to wait for
+function autopilot.armorOres()
+    local need, ores = autopilot.gear.need, false
+    for id in pairs(need or {}) do ores = ores or autopilot.mineKind(id) == "ore" end
+    return ores and not need.MithrilOre
+end
+
+function autopilot.mineDue(mats)
+    local m, filler = autopilot.mine, autopilot.fillerNow()
+    if m.running then return false end
+    -- Between raids a cycle is only worth it with Mithril back; without raids one follows the other
+    local gate = (autopilot.armorOres() or filler == autopilot.FARMS) and m.restAt or m.mithrilAt
+    if not m.cut and os.clock() < gate then return false end
+    -- One cycle per raid or voyage; while the rebirth waits for lanterns, as soon as Mithril is back
+    if (filler == "Field Raid" or filler == "River Rafting") and not m.raided and not autopilot.lanternWait then return false end
+    for _, r in ipairs(m.RESOURCES) do
+        if autopilot.mineNeeds(r.id, mats) then return true end
+    end
+    return false
+end
+
+-- "Mithril Ore 68/100 · Cow Copper 2437 (no limit)"
+function autopilot.mineSummary(mats)
+    local parts = {}
+    for _, r in ipairs(autopilot.mine.RESOURCES) do
+        if autopilot.mine.pick[r.id] and autopilot.mine.on[r.kind or "ore"] then
+            local have, goal = luckyCrates.count(mats, r.id), autopilot.mine.goal[r.id] or 0
+            table.insert(parts, r.label .. " " .. have .. (goal > 0 and ("/" .. goal .. (have >= goal and " done" or "")) or " (no limit)"))
+        end
+    end
+    return table.concat(parts, " · ")
+end
+-- AUTOPILOT MINE END
+
+function autopilot.mineNodes(id)
+    if id == "ManatiteCrystal" then return table.clone(manatite.getModels() or {}) end
+    local list, resources = {}, getResourcesFolder()
+    for _, m in ipairs(resources and resources:GetDescendants() or {}) do
+        if m:IsA("Model") and string.match(m.Name, "^(%a+)_?%d+$") == id then table.insert(list, m) end
+    end
+    return list
+end
+
+-- One node: go there, let it stream in, bite until it is gone. Returns "mined", "empty" (not grown back),
+-- "skip" (mob next to one that takes several bites), "weak" (Bite Strength too low), "failed" or "stop"
+function autopilot.mineNode(id, model, go)
+    local crystal = id == "ManatiteCrystal"
+    local function target()
+        if crystal then return manatite.getGrazeTarget(model) end
+        local ore = model:FindFirstChild("Ore")
+        return ore and ore:IsA("BasePart") and ore or nil
+    end
+    local home = model:GetPivot().Position
+    task.spawn(function() pcall(function() plr:RequestStreamAroundAsync(home, 5) end) end)
+    local t0, lastBite, bites = os.clock(), 0, 0
+    local part = target()
+    -- The first node of a far-off cave can take a while to stream in
+    while os.clock() - t0 < ((not part or crystal and bites > 0) and 15 or 6) do
+        if not go() then return "stop" end
+        if not model.Parent then return "failed" end
+        part = target()
+        -- Held in place every step: there is no floor to stand on until the area has streamed in
+        caravan.teleport(CFrame.new((part and part.Position or home) + Vector3.new(0, 2.5, 0)))
+        if part then
+            if bites == 0 and lastBite == 0 then t0, lastBite = os.clock(), 0.1 end -- arrived: the bite clock starts now
+            local open
+            if crystal then open = manatite.isAvailable(part, model) else open = part:GetAttribute("Available") ~= false end
+            if not open then return bites > 0 and "mined" or "empty" end
+            local spare = (tonumber(plr:GetAttribute("CowBiteStrength")) or math.huge) - (tonumber(part:GetAttribute("MinBiteStrength")) or 0)
+            if spare < 0 then return "weak" end
+            -- CavernConfig.GetMiningDamage; an ore that breaks in one bite is gone before a mob can hit
+            local oneBite = not crystal and math.floor(spare / 2) + 1 >= (tonumber(part:GetAttribute("Health")) or math.huge)
+            if not oneBite and mithril.isPositionNearMob(part.Position) then return "skip" end
+            -- The first bite waits until the server has seen the cow arrive
+            if os.clock() - math.max(lastBite, t0) >= 0.3 then
+                lastBite = os.clock()
+                bites += 1
+                chompEvent:FireServer(part:GetAttribute("NodeId") or (crystal and manatite or mithril).getPayload(model.Name))
+            end
+        end
+        task.wait(0.1)
+    end
+    return "failed"
+end
+
+-- Every node of one resource, nearest first. Returns false when the whole pass has to end.
+function autopilot.mineResource(r, go)
+    local m = autopilot.mine
+    local nodes, mined, failed = autopilot.mineNodes(r.id), 0, 0
+    local total = #nodes
+    while #nodes > 0 do
+        local mats = (cosmetics.getProfile() or {}).Materials or {}
+        if not autopilot.mineNeeds(r.id, mats) then return true end
+        if not go() then return false end
+        local at, best, bestD = getRootPos(root) or Vector3.zero, nil, math.huge
+        for i, model in ipairs(nodes) do
+            local d = model.Parent and (model:GetPivot().Position - at).Magnitude or math.huge
+            if d < bestD then best, bestD = i, d end
+        end
+        if not best then return true end
+        local goal = m.goal[r.id] or 0
+        m.status = string.format("mining %s, node %d of %d · have %d%s", r.label, total - #nodes + 1, total,
+            luckyCrates.count(mats, r.id), goal > 0 and (" of " .. goal) or "")
+        local got = autopilot.mineNode(r.id, table.remove(nodes, best), go)
+        m.last = r.id .. " " .. got
+        m.tally[got] = (m.tally[got] or 0) + 1
+        if got == "stop" then return false end
+        if got == "weak" then
+            m.note = "Bite Strength is too low for " .. r.label
+            return true
+        end
+        if got ~= "empty" then m.anyUp = true end
+        if got == "mined" and r.id == "MithrilOre" then m.mithrilAt = os.clock() + m.RESPAWN end
+        if got == "mined" then mined, failed = mined + 1, 0 elseif got == "failed" then failed += 1 end
+        if failed >= 5 then
+            m.note = r.label .. ": 5 nodes in a row gave nothing"
+            return true
+        end
+    end
+    return true
+end
+
+-- ---------- Wood: kick a tree down, eat its logs ----------
+autopilot.wood = {
+    STAND = 6,           -- studs from the middle of the trunk; a kick reaches about 9 from its bark
+    CYCLE = 180,         -- one turn at the trees per resource cycle
+    kickId = 0,
+}
+
+-- Every standing tree that gives a wanted wood. Trees on players' plots are left alone.
+function autopilot.woodTrees(wants)
+    local combat = require(cowGame.Shared.KickCombat)
+    local hind = tonumber(plr:GetAttribute("CowUpgrade_HindStrength")) or 0
+    local world, list, weak = workspace:FindFirstChild("CowWorld"), {}, nil
+    for _, folder in ipairs({ getResourcesFolder() or false, world and world:FindFirstChild("Geometry") or false }) do
+        for _, m in ipairs(folder and folder:GetDescendants() or {}) do
+            if m:IsA("Model") and m:GetAttribute("CowGeneratedTree") == true and m:GetAttribute("CowTreeFelled") ~= true
+                and not m:GetAttribute("PlotOwnerUserId") and (tonumber(m:GetAttribute("GrowthProgress")) or 1) >= 1 then
+                local species = m:GetAttribute("Species")
+                local id = combat.WoodBySpecies[species]
+                if id and wants(id) then
+                    if hind >= combat.TreeRequiredLevel(species) then
+                        local base = m:GetAttribute("BasePosition")
+                        table.insert(list, { model = m, id = id, pos = typeof(base) == "Vector3" and base or m:GetPivot().Position })
+                    else
+                        weak = id
+                    end
+                end
+            end
+        end
+    end
+    return list, weak
+end
+
+-- The main loop, and Mob Aura with it, is paused while a resource farm has the cow: bite what attacks it from here.
+-- True while there is something in reach.
+function autopilot.fightOff()
+    local at = farm.autoChompMobs and getRootPos(root)
+    return at and farm.processMobAura(os.clock(), at) or false
+end
+
+-- One tree. Returns "mined", "failed" or "stop"
+function autopilot.chopTree(t, go)
+    local w, tree = autopilot.wood, t.model
+    local away = ((getRootPos(root) or t.pos) - t.pos) * Vector3.new(1, 0, 1)
+    away = away.Magnitude > 1 and away.Unit or Vector3.xAxis
+    local spot = t.pos + away * w.STAND + Vector3.new(0, 3.5, 0)
+    local stand = CFrame.lookAt(spot, Vector3.new(t.pos.X, spot.Y, t.pos.Z))
+    if not caravan.land(stand, 15) then return go() and "failed" or "stop" end
+    local t0, fought = os.clock(), false
+    while tree.Parent and tree:GetAttribute("CowTreeFelled") ~= true do
+        if not go() then return "stop" end
+        if os.clock() - t0 > 30 then return "failed" end
+        if autopilot.fightOff() then
+            fought = true
+            task.wait(0.1)
+            continue
+        elseif fought then -- the fight turned the cow away from the tree
+            fought = false
+            caravan.teleport(stand)
+        end
+        local trunk, r, now = tree:FindFirstChild("Trunk"), caravan.root(), os.clock()
+        if trunk and trunk:IsA("BasePart") and r then
+            if caravan.flatDist(r.Position, spot) > 4 then
+                caravan.teleport(stand)
+            elseif caravan.grounded() and caravan.kickReady(now) then
+                caravan.lastKick = now
+                w.kickId += 1
+                caravan.fire("KickRequest", { Position = trunk:GetClosestPointOnSurface(r.Position), RequestId = w.kickId, Target = tree })
+            end
+        end
+        task.wait(0.1)
+    end
+    -- The logs drop about two seconds after the tree starts to fall
+    local last, tried, eaten = os.clock(), {}, 0
+    t0 = last
+    while os.clock() - last < 4 and os.clock() - t0 < 30 do
+        if not go() then return "stop" end
+        if autopilot.fightOff() then
+            last = os.clock()
+            task.wait(0.1)
+            continue
+        end
+        local r, log, logD = caravan.root(), nil, 45
+        for _, part in ipairs(game:GetService("CollectionService"):GetTagged("CowWoodTarget")) do
+            if part:IsA("BasePart") and part:IsDescendantOf(workspace) and part:GetAttribute("Available") ~= false
+                and (tried[part] or 0) < 12 and caravan.flatDist(part.Position, t.pos) < logD then
+                log, logD = part, caravan.flatDist(part.Position, t.pos)
+            end
+        end
+        if log and r then
+            last = os.clock()
+            if not tried[log] then eaten += 1 end
+            tried[log] = (tried[log] or 0) + 1
+            if (r.Position - log.Position).Magnitude > 5 then caravan.teleport(CFrame.new(log.Position + Vector3.new(0, 2.5, 0))) end
+            chompEvent:FireServer(log:GetAttribute("NodeId"))
+            task.wait(0.25)
+        else
+            task.wait(0.1)
+        end
+    end
+    return eaten > 0 and "mined" or "failed"
+end
+
+-- One turn at the trees, nearest first. Returns false when the whole pass has to end.
+function autopilot.woodSession(go)
+    local m = autopilot.mine
+    local function mats() return (cosmetics.getProfile() or {}).Materials or {} end
+    local wanted = false
+    for _, r in ipairs(m.RESOURCES) do
+        if r.kind == "wood" and autopilot.mineNeeds(r.id, mats()) then wanted = true break end
+    end
+    if not wanted then return true end
+    local last, note, tally = autopilot.chopTrees(go, function(id) return autopilot.mineNeeds(id, mats()) end, function(id)
+        m.status = "chopping " .. id .. " · have " .. luckyCrates.count(mats(), id)
+    end)
+    m.last, m.note = last, note or m.note
+    for got, n in pairs(tally) do m.tally[got] = (m.tally[got] or 0) + n end
+    return not tally.stop
+end
+
+-- Chops the trees whose wood `wants`, nearest first. Returns the last result, a note and the results counted.
+function autopilot.chopTrees(go, wants, status)
+    local since, failed, last, tally = os.clock(), 0, nil, {}
+    local trees, weak = autopilot.woodTrees(wants)
+    if #trees == 0 and weak then return last, "Hind Strength is too low for the trees you picked", tally end
+    while #trees > 0 and os.clock() - since < autopilot.wood.CYCLE do
+        if not go() then
+            tally.stop = 1
+            return last, nil, tally
+        end
+        local at, best, bestD = getRootPos(root) or Vector3.zero, nil, math.huge
+        for i = #trees, 1, -1 do
+            local t = trees[i]
+            if not t.model.Parent or t.model:GetAttribute("CowTreeFelled") == true or not wants(t.id) then
+                table.remove(trees, i)
+            end
+        end
+        for i, t in ipairs(trees) do
+            local d = (t.pos - at).Magnitude
+            if d < bestD then best, bestD = i, d end
+        end
+        if not best then break end
+        local t = table.remove(trees, best)
+        status(t.id)
+        local got = autopilot.chopTree(t, go)
+        last = t.id .. " " .. got
+        tally[got] = (tally[got] or 0) + 1
+        if got == "stop" then return last, nil, tally end
+        failed = got == "failed" and failed + 1 or 0
+        if failed >= 4 then return last, "Wood: 4 trees in a row gave nothing", tally end
+    end
+    return last, nil, tally
+end
+
+-- ---------- Fishing: every fishing goal shares one session, as each cast can bring any of them ----------
+autopilot.fish = {
+    DOCK = Vector3.new(-673, 700.5, 50), -- Fisherman's dock: the spots only exist on the client around here
+    RANGE = 16,          -- FishingConfig.SpotRange 18
+    COOLDOWN = 8.2,      -- FishingConfig.CooldownSeconds 8, counted from the start of the cast
+    MAX_REFUSED = 8,
+    CYCLE = 135,         -- FishingConfig.SpotCycleSeconds: one turn at the water per resource cycle
+    readyAt = 0, casts = 0,
+}
+
+function autopilot.onFishing(a)
+    local f, now = autopilot.fish, workspace:GetServerTimeNow()
+    f.phase, f.code = a.Phase, a.Code
+    if a.Phase == "Casting" then
+        f.readyAt = (tonumber(a.StartedAt) or now) + f.COOLDOWN
+        f.casts += 1
+    elseif a.Phase == "Result" then
+        f.caught = type(a.Result) == "table" and (a.Result.Id or a.Result.Kind) or nil
+    elseif a.Phase == "Denied" then
+        f.readyAt = tonumber(a.ReadyAt) and a.ReadyAt + 0.2 or now + 1
+    end
+end
+
+do
+    local clientEvent = cowRemotes:FindFirstChild("ClientEvent")
+    if clientEvent and clientEvent:IsA("RemoteEvent") then
+        table.insert(scriptConnections, clientEvent.OnClientEvent:Connect(function(name, a)
+            if name == "FishingEvent" and type(a) == "table" then autopilot.onFishing(a) end
+        end))
+    end
+end
+
+-- Nearest spot with fish in it, its position, its distance; and how many spots are loaded
+function autopilot.fishingSpot()
+    local at = getRootPos(root) or Vector3.zero
+    local best, bestPos, bestD, loaded = nil, nil, math.huge, 0
+    for _, spot in ipairs(game:GetService("CollectionService"):GetTagged("CowFishingSpot")) do
+        if spot:IsDescendantOf(workspace) then
+            loaded += 1
+            local pos = spot:IsA("BasePart") and spot.Position or spot:GetPivot().Position
+            local d = (pos - at).Magnitude
+            if d < bestD and spot:GetAttribute("CowFishingSpotActive") == true then best, bestPos, bestD = spot, pos, d end
+        end
+    end
+    return best, bestPos, bestD, loaded
+end
+
+-- Fishes until no fishing goal is left. Returns false when the whole pass has to end.
+function autopilot.fishSession(go)
+    local m, f = autopilot.mine, autopilot.fish
+    local function wanted()
+        local mats, list = (cosmetics.getProfile() or {}).Materials or {}, {}
+        for _, r in ipairs(m.RESOURCES) do
+            if r.kind == "fish" and autopilot.mineNeeds(r.id, mats) then table.insert(list, r.label) end
+        end
+        return #list > 0 and table.concat(list, ", ") or nil
+    end
+    if not wanted() then return true end
+    if (cosmetics.getProfile() or {}).FishermanQuestCompleted ~= true then
+        m.note = "Fishing needs the Fisherman's Quest finished first"
+        return true
+    end
+    m.status = "going fishing"
+    if select(4, autopilot.fishingSpot()) == 0 then
+        if not caravan.land(CFrame.new(f.DOCK + Vector3.new(0, 3.5, 0))) then
+            m.note = "The dock didn't load"
+            return not caravan.blocked()
+        end
+        local t0 = os.clock()
+        while select(4, autopilot.fishingSpot()) == 0 do
+            if not go() then return false end
+            if os.clock() - t0 > 20 then
+                m.note = "No fishing spots loaded at the dock"
+                return true
+            end
+            task.wait(0.2)
+        end
+    end
+    local refused, since = 0, os.clock()
+    while true do
+        local goals = wanted()
+        if not goals or os.clock() - since > f.CYCLE then return true end
+        if not go() then return false end
+        local spot, pos, d = autopilot.fishingSpot()
+        m.status = (spot and "fishing for " or "waiting for fish: ") .. goals .. (f.caught and (" · last catch " .. f.caught) or "")
+        if spot and d > f.RANGE then
+            caravan.teleport(CFrame.lookAt(pos + Vector3.new(0, 4, 8), pos + Vector3.new(0, 4, 0)))
+            task.wait(0.5) -- the server has to see the cow at the spot first
+        elseif spot and workspace:GetServerTimeNow() >= f.readyAt then
+            f.phase, f.code = nil, nil
+            dailies.fire("FishingRequest", "Cast", spot)
+            autopilot.waitFor(3, function() return f.phase ~= nil end)
+            if f.phase == "Casting" then
+                -- The cow stays until the catch is in, whatever else is waiting
+                autopilot.waitFor(10, function() return f.phase ~= "Casting" end)
+            end
+            m.last = "cast " .. tostring(f.phase) .. " " .. tostring(f.phase == "Result" and f.caught or f.code)
+            if f.code == "QuestLocked" or f.code == "InventoryFull" then
+                m.note = f.code == "InventoryFull" and "Inventory is full: fishing stopped" or "Fishing needs the Fisherman's Quest finished first"
+                return true
+            end
+            refused = f.phase == "Result" and 0 or refused + 1
+            if refused >= f.MAX_REFUSED then
+                m.note = "Fishing stopped: " .. refused .. " casts refused (" .. tostring(f.code or "no answer") .. ")"
+                return true
+            end
+            if f.phase == nil then f.readyAt = workspace:GetServerTimeNow() + 2 end
+        end
+        task.wait(0.2)
+    end
+end
+
+-- One pass over every resource below its goal, then the cow goes back where it was
+function autopilot.minePass(token)
+    local m = autopilot.mine
+    local started, interrupted = os.clock(), false
+    local savedCF, cow = getRootCFrame(root), resolveCharacter()
+    -- Loaded in the middle of a mining trip: the cave is no place to come back to
+    if (savedCF.Position - fieldraid.CAMP_POS).Magnitude > 2500 then savedCF = CFrame.new(fieldraid.CAMP_POS + Vector3.new(0, 4, 0)) end
+    m.home = savedCF
+    if chomp.mode == "Natural" then chomp.stopNatural() end
+    fieldraid.stopWalk()
+    local function stop(why)
+        m.why = why
+        return false
+    end
+    local function go()
+        if not autopilot.alive(token) then return stop("Autopilot off") end
+        if m.spent + os.clock() - started > m.LIMIT then return stop("time limit") end
+        local blocked = caravan.blocked()
+        if blocked and blocked ~= "bot check" and blocked ~= "dead" then -- a stun passes
+            autopilot.waitFor(10, function() return not caravan.blocked() end)
+            blocked = caravan.blocked()
+        end
+        if blocked then return stop(blocked) end
+        local hearts = dodge.getLocalPlayerHearts()
+        if hearts and dodge.normalPlayerHearts > 0 and hearts <= dodge.normalPlayerHearts * 0.34 then return stop("low hearts") end
+        local first = autopilot.nextUp()
+        if first then interrupted = true return stop(first) end
+        local now = os.clock()
+        if now - cache.lastBackgroundTime > 1.5 then -- the main loop is paused: keep the mob list fresh
+            cache.lastBackgroundTime = now
+            task.spawn(cache.cacheBackgroundElements)
+        end
+        return true
+    end
+    m.note, m.why, m.tally = nil, "cycle done", {}
+    if not m.cut then m.spent = 0 end
+    local WOOD, FISH = #m.RESOURCES + 1, #m.RESOURCES + 2
+    local stage = m.cut or 1
+    local ok, err = pcall(function()
+        for i, r in ipairs(m.RESOURCES) do
+            if i < stage then continue end
+            m.anyUp = false
+            if not r.kind then
+                stage = i
+                if not autopilot.mineResource(r, go) then return end
+            end
+            -- Somebody else mined it: back to raiding, the rest waits for Mithril too
+            if r.id == "MithrilOre" and autopilot.mineNeeds(r.id, (cosmetics.getProfile() or {}).Materials or {}) and not m.anyUp
+                and not autopilot.armorOres() and autopilot.fillerNow() ~= autopilot.FARMS then
+                m.mithrilAt = os.clock() + m.RECHECK -- not a trip to the cave after every raid
+                stop("Mithril not back yet")
+                return
+            end
+        end
+        if stage <= WOOD then
+            stage = WOOD
+            if not autopilot.woodSession(go) then return end
+        end
+        stage = FISH
+        autopilot.fishSession(go)
+    end)
+    if not ok then m.note = "Resource farming error: " .. tostring(err) end
+    -- Never move the cow out of a human check
+    while farm.botCheckActive do task.wait(1) end
+    pcall(function()
+        -- A cow that died on the way is already back in town
+        if resolveCharacter() == cow then caravan.land(savedCF) end
+        farm.lastStuckCheckPos, farm.lastStuckCheckTime, farm.currentTargetNode = nil, 0, nil
+    end)
+    -- Mithril wasn't part of it (goal reached or not picked): its respawn time still sets the pace
+    if not interrupted and not autopilot.mineNeeds("MithrilOre", (cosmetics.getProfile() or {}).Materials or {}) then
+        m.mithrilAt = math.max(m.mithrilAt, os.clock() + m.RESPAWN)
+    end
+    -- Cut short: the same cycle carries on afterwards from where it was, still within its time limit
+    if interrupted then
+        m.cut, m.spent = stage, m.spent + os.clock() - started
+    else
+        m.cut, m.raided, m.restAt = nil, false, os.clock() + 30
+    end
+    fieldraid.returnedAt = os.clock() -- gives the daily queue its turn before the next raid
+    m.running = false
+    autopilot.release("resources")
+end
+

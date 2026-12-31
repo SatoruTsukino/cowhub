@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs the AUTOPILOT MATH, MINE, GEAR, LOCK and SETTINGS blocks, the CARAVAN ROAD and LAND blocks, and the RAFT HOME,
-RAFT DOCK, PROMPT DISMISS, GROUND RECOVERY and DAILIES QUEST blocks of luascripts/preview.lua under the luau CLI.
+RAFT DOCK, PROMPT DISMISS, GROUND RECOVERY and DAILIES QUEST blocks of the hub (src/hub) under the luau CLI.
 
 Usage: python3 scripts/test_autopilot.py
 """
@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-SRC = pathlib.Path(__file__).resolve().parent.parent / "luascripts" / "preview.lua"
+import hub  # scripts/hub.py
 
 STUB = """
 local autopilot = {}
@@ -725,7 +725,7 @@ def block(text, name):
 
 
 def main():
-    text = SRC.read_text()
+    text = hub.joined()
     runs = {"math": STUB + block(text, "AUTOPILOT MATH") + CHECKS,
             "mine": MINE_STUB + block(text, "AUTOPILOT MINE") + MINE_CHECKS,
             "road": ROAD_STUB + block(text, "CARAVAN ROAD") + ROAD_CHECKS,

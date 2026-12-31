@@ -34,6 +34,7 @@ def main():
     text, staged = STAGING.subn("", text)
     if "STAGING ONLY" in text:
         sys.exit("promote: unbalanced STAGING ONLY markers in preview.lua")
+    text = re.sub(r"^-- @build \w+\n\Z", "", text, flags=re.M)  # hub.py's stamp only covers preview.lua
     links = text.count(LINK)
     text = text.replace(LINK, "/luascripts/cowhub.lua")
     if "preview.lua" in text.replace("-- Cow Hub", ""):

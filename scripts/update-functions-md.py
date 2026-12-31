@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Re-sync the line numbers in FUNCTIONS.md with the scripts they index.
+"""Re-sync the line numbers in FUNCTIONS.md with the standalone scripts they index (the hub part: scripts/hub.py).
 
 Each row looks like:
   | [N](file:///.../luascripts/<file>.lua#LN) | `name(args)` | description |

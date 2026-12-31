@@ -318,6 +318,9 @@ Before "Done"    → Empirical proof captured
 - All plans must use `.gsd/templates/PLAN.md` format with `<task>` tags containing `<name>`, `<files>`, `<action>`, `<verify>`, and `<done>`.
 - Enforce Planning Lock: no implementation code until plans and criteria are defined.
 
+### Hub Source Layout
+- `luascripts/preview.lua` is built from `src/hub/*.lua` with `python3 scripts/hub.py build`; never edit it directly. See `AGENTS.md`.
+
 ### Script Hub Title Versioning
 On every modification/commit to `luascripts/cowhub.lua` and `luascripts/preview.lua`:
 - Retrieve latest commit short hash: `git rev-parse --short HEAD`

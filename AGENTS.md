@@ -6,6 +6,17 @@ Always follow GSD planning outlines before implementing features or non-trivial 
 2. **Structure**: Follow [`.gsd/templates/PLAN.md`](file:///Users/jsph/cowhub/.gsd/templates/PLAN.md) outline strictly (`<task type="auto|checkpoint">` with `<name>`, `<files>`, `<action>`, `<verify>`, `<done>`).
 3. **Goal-Backward**: Define exact verification proof and measurable done criteria before execution.
 
+## Hub Source Layout
+`luascripts/preview.lua` is a built file. Edit `src/hub/*.lua` instead: the files are joined in name order into one chunk, so locals are shared and order matters.
+```bash
+python3 scripts/hub.py find <name>    # where a function, field, flag or file name is defined and used
+python3 scripts/hub.py where <line>   # source line behind a preview.lua line number (add "cowhub" for cowhub.lua)
+python3 scripts/hub.py build          # after every edit: preview.lua + the hub part of FUNCTIONS.md
+python3 scripts/hub.py split          # after merging a branch that edited preview.lua directly
+```
+If both sides of a merge already have `src/hub`, resolve it there and run `hub.py build --force`.
+Start with `find` or the file table in `FUNCTIONS.md`; don't read through `preview.lua`.
+
 ## Luau Post-Edit Verification
 On every code creation/modification:
 1. Compile check (zero errors):
@@ -36,7 +47,7 @@ On every modification/commit to `luascripts/cowhub.lua` and `luascripts/preview.
 All files generated or persisted by CowHub scripts (configs, state, logs, telemetry, caches) must reside in a dedicated `cowhub/` directory within executor workspace. Never write loose files to root workspace directory. Raft logs must generate into `cowhub/raftlogs/` and voyage telemetry into `cowhub/voyagelogs/`. Ensure `makefolder` and migrate legacy root/parent files when reading/writing.
 
 ## Script Roles & Themes
-- `luascripts/preview.lua`: Staging for new features and debug modes. Theme: `"frost"`.
+- `luascripts/preview.lua`: Staging for new features and debug modes. Theme: `"frost"`. Built from `src/hub/`.
 - `luascripts/cowhub.lua`: Stable / production for features deployable without debugging. Theme: `"rose"`.
 - **Parity**: Do not force 100% parity between preview and cowhub. Keep themes distinct.
 
@@ -52,6 +63,7 @@ loadstring(game:HttpGet('https://raw.githubusercontent.com/SatoruTsukino/cowhub/
 ## FUNCTIONS.md Line Numbers
 Line numbers in `FUNCTIONS.md` must always match the code. After any change that shifts lines in an indexed script, run:
 ```bash
-python3 scripts/update-functions-md.py
+python3 scripts/hub.py build               # hub part (generated)
+python3 scripts/update-functions-md.py     # standalone scripts
 ```
 The pre-commit hook runs this automatically. Use `--check` to verify without writing; it exits 1 if any number is stale.
