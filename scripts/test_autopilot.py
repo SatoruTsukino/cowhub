@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the AUTOPILOT MATH, MINE, GEAR, LOCK and SETTINGS blocks, the CARAVAN ROAD and LAND blocks, and the RAFT HOME,
+"""Runs the FISHING, AUTOPILOT MATH, MINE, GEAR, LOCK and SETTINGS blocks, the CARAVAN ROAD and LAND blocks, and the RAFT HOME,
 RAFT DOCK, PROMPT DISMISS, GROUND RECOVERY and DAILIES QUEST blocks of the hub (src/hub) under the luau CLI.
 
 Usage: python3 scripts/test_autopilot.py
@@ -717,6 +717,28 @@ print("dodge back ok")
 """
 
 
+FISHING_CHECKS = """
+local clock, active = 100, false
+local Vector3 = { new = function() end }
+local plr = { GetAttribute = function() return active end }
+local workspace = { GetServerTimeNow = function() return clock end }
+local autopilot = {}
+--FISHING
+local f, on = autopilot.fish, autopilot.onFishing
+assert(autopilot.fishReady(), "first cast")
+active = true on({ Phase = "Casting", StartedAt = 100 })
+clock = 104.7 on({ Phase = "Result", Result = { Id = "Pike" } })
+clock = 108.2 assert(f.caught == "Pike" and not autopilot.fishReady(), "the catch is still being shown")
+clock, active = 108.9, false assert(autopilot.fishReady(), "free again: at once")
+active = true on({ Phase = "Casting", StartedAt = 109 }) active = false
+clock = 113 assert(not autopilot.fishReady(), "cast cancelled: the cooldown still counts")
+on({ Phase = "Denied", Code = "Cooldown", ReadyAt = 117 }) clock = 117.1 assert(not autopilot.fishReady()) clock = 117.3 assert(autopilot.fishReady())
+on({ Phase = "Denied", Code = "SpotInactive" }) clock = 117.6 assert(autopilot.fishReady(), "quiet spot: on to the next")
+on({ Phase = "Denied", Code = "TooFar" }) clock = 118 assert(not autopilot.fishReady())
+print("fishing ok")
+"""
+
+
 def block(text, name):
     begin, end = f"-- {name} BEGIN", f"-- {name} END"
     if text.count(begin) != 1 or text.count(end) != 1:
@@ -728,6 +750,7 @@ def main():
     text = hub.joined()
     runs = {"math": STUB + block(text, "AUTOPILOT MATH") + CHECKS,
             "mine": MINE_STUB + block(text, "AUTOPILOT MINE") + MINE_CHECKS,
+            "fishing": FISHING_CHECKS.replace("--FISHING", block(text, "FISHING")),
             "road": ROAD_STUB + block(text, "CARAVAN ROAD") + ROAD_CHECKS,
             "land": LAND_CHECKS.replace("--LAND", block(text, "CARAVAN LAND")),
             "home": HOME_CHECKS.replace("--HOME", block(text, "RAFT HOME")),

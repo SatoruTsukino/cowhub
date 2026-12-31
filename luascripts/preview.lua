@@ -1,5 +1,5 @@
 -- @file 00-boot.lua
--- Cow Hub [095727b] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
+-- Cow Hub [5d10d33] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
 -- Optimized for high framerates, zero-allocation math, memory safety, and executor stability.
 
 if not game:IsLoaded() then
@@ -141,7 +141,7 @@ do
 end
 
 local Window = Rayfield:CreateWindow({
-    Name = "Cow Hub [095727b]",
+    Name = "Cow Hub [5d10d33]",
     Subtitle = "by Gemini & I",
     showIconOnly = true,
     theme = "frost",
@@ -447,7 +447,6 @@ local cowRemotes = cowGame:WaitForChild("Remotes")
 local chompEvent = cowRemotes:WaitForChild("ChompRequest")
 local fishingEvent = cowRemotes:FindFirstChild("FishingRequest") or cowRemotes:WaitForChild("FishingRequest", 5)
 local skinAuction = cowGame:WaitForChild("SkinAuction")
-local fishingSpotsFolder = workspace:FindFirstChild("Fishing Spots") or workspace:WaitForChild("Fishing Spots", 5)
 
 -- Drain unhandled spam remotes to prevent 1024 engine queue exhaustion
 task.spawn(function()
@@ -871,16 +870,10 @@ cache = {
     mobHumanoid = setmetatable({}, { __mode = "kv" }),
     mobWarning = setmetatable({}, { __mode = "kv" }),
     mobWarningCheckTime = setmetatable({}, { __mode = "kv" }),
-    fishingSpotPos = setmetatable({}, { __mode = "k" }),
     grassFolder = findGrassFolder(),
     grassNodes = {},
     lastGrassTime = 0,
-    fishingSpots = {},
-    lastFishingSpotsTime = 0,
     cowWorldRef = workspace:FindFirstChild("CowWorld"),
-    activeRipples = setmetatable({}, { __mode = "k" }),
-    rippleConnections = {},
-    ripplePos = setmetatable({}, { __mode = "kv" }),
     activeAuraMobs = {},
     mithrilCaveMobSet = setmetatable({}, { __mode = "k" }),
     spiderIdentifier = setmetatable({}, { __mode = "k" }),
@@ -1875,7 +1868,6 @@ function afkRelog.checkAndResumeState()
         end
         if f.AutoFish then
             farm.autoFish = true
-            cache.initRippleTracking()
             pcall(function() Window:Set("Toggle_Fish", true) end)
         end
 
@@ -2921,46 +2913,6 @@ function cache.getGrassNodes()
         cache.grassNodes = nodes
     end
     return cache.grassNodes
-end
-
-function cache.getFishingSpotsFolder()
-    if fishingSpotsFolder and fishingSpotsFolder.Parent then return fishingSpotsFolder end
-    fishingSpotsFolder = workspace:FindFirstChild("Fishing Spots") or workspace:FindFirstChild("FishingSpots")
-    if not fishingSpotsFolder and cache.cowWorldRef and cache.cowWorldRef.Parent then
-        fishingSpotsFolder = cache.cowWorldRef:FindFirstChild("Fishing Spots", true) or cache.cowWorldRef:FindFirstChild("FishingSpots", true)
-    end
-    return fishingSpotsFolder
-end
-
-function cache.getFishingSpots()
-    local now = os.clock()
-    if now - cache.lastFishingSpotsTime > 5 or #cache.fishingSpots == 0 then
-        cache.lastFishingSpotsTime = now
-        local folder = cache.getFishingSpotsFolder()
-        if folder then
-            table.clear(cache.fishingSpots)
-            for _, spot in ipairs(folder:GetChildren()) do
-                if (spot:IsA("BasePart") or spot:IsA("Model")) and spot.Parent then
-                    table.insert(cache.fishingSpots, spot)
-                end
-            end
-        end
-    end
-    return cache.fishingSpots
-end
-
-function cache.getSpotPosition(spot)
-    if not spot or not spot.Parent then
-        cache.fishingSpotPos[spot] = nil
-        return nil
-    end
-    local pos = cache.fishingSpotPos[spot]
-    if pos then return pos end
-    pos = spot:IsA("Model") and spot:GetPivot().Position or (spot:IsA("BasePart") and spot.Position)
-    if pos then
-        cache.fishingSpotPos[spot] = pos
-    end
-    return pos
 end
 
 do
@@ -4421,69 +4373,10 @@ function dodge.collectSpidersFromChamber(chamber)
     end
 end
 
--- @file 15-fishing.lua
+-- @file 15-mobs-chest-esp.lua
 -- ==========================
--- FISHING RIPPLE TRACKING (Zero Allocation & Leak-Free)
+-- AURA MOB CACHE, FARM AREA AND CHEST ESP
 -- ==========================
-function cache.registerRipple(ripple)
-    if not ripple or not ripple.Parent then return end
-    if not string.find(ripple.Name, "FishingWaterRipples", 1, true) then return end
-    cache.activeRipples[ripple] = true
-end
-
-function cache.unregisterRipple(ripple)
-    if ripple then
-        cache.activeRipples[ripple] = nil
-        cache.ripplePos[ripple] = nil
-    end
-end
-
-function cache.cleanupRippleTracking()
-    for _, conn in ipairs(cache.rippleConnections) do
-        pcall(function() conn:Disconnect() end)
-    end
-    table.clear(cache.rippleConnections)
-    table.clear(cache.activeRipples)
-    table.clear(cache.ripplePos)
-end
-
-function cache.initRippleTracking()
-    cache.cleanupRippleTracking()
-
-    -- 1. Scan direct children / descendants of fishingSpotsFolder (tiny scope: ~50 instances)
-    local fFolder = cache.getFishingSpotsFolder()
-    if fFolder then
-        for _, desc in ipairs(fFolder:GetDescendants()) do
-            cache.registerRipple(desc)
-        end
-        local conn = hub.track(fFolder.DescendantAdded:Connect(cache.registerRipple))
-        table.insert(cache.rippleConnections, conn)
-        local remConn = hub.track(fFolder.DescendantRemoving:Connect(cache.unregisterRipple))
-        table.insert(cache.rippleConnections, remConn)
-    end
-
-    -- 2. Scan direct workspace children only (not descendants! ~30 instances)
-    for _, child in ipairs(workspace:GetChildren()) do
-        cache.registerRipple(child)
-    end
-    local wsConn = hub.track(workspace.ChildAdded:Connect(cache.registerRipple))
-    table.insert(cache.rippleConnections, wsConn)
-    local wsRemConn = hub.track(workspace.ChildRemoved:Connect(cache.unregisterRipple))
-    table.insert(cache.rippleConnections, wsRemConn)
-
-    -- 3. Scan direct CowWorld children if present (~20 instances)
-    local cWorld = cache.cowWorldRef and cache.cowWorldRef.Parent and cache.cowWorldRef or workspace:FindFirstChild("CowWorld")
-    if cWorld then
-        for _, child in ipairs(cWorld:GetChildren()) do
-            cache.registerRipple(child)
-        end
-        local cwConn = hub.track(cWorld.ChildAdded:Connect(cache.registerRipple))
-        table.insert(cache.rippleConnections, cwConn)
-        local cwRemConn = hub.track(cWorld.ChildRemoved:Connect(cache.unregisterRipple))
-        table.insert(cache.rippleConnections, cwRemConn)
-    end
-end
-
 -- Lightweight background caching for Aura Mobs (Snakes & Spiders) strictly under their clearings
 function cache.cacheBackgroundElements()
     if cache.isCachingBackground then return end
@@ -4543,60 +4436,6 @@ function cache.cacheBackgroundElements()
     end
 
     cache.isCachingBackground = false
-end
-
-
-function cache.getRipplePosition(ripple)
-    if not ripple or not ripple.Parent then
-        cache.ripplePos[ripple] = nil
-        return nil
-    end
-    local pos = cache.ripplePos[ripple]
-    if pos then return pos end
-    pos = ripple:IsA("Model") and ripple:GetPivot().Position or (ripple:IsA("BasePart") and ripple.Position)
-    if pos then
-        cache.ripplePos[ripple] = pos
-    end
-    return pos
-end
-
-function cache.isSpotAvailable(spot)
-    if not spot or not spot.Parent then return false end
-    local spotPos = cache.getSpotPosition(spot)
-    if not spotPos then return false end
-
-    -- 1. Check direct surface on spot first (fastest non-allocating check)
-    local directSurface = spot:FindFirstChild("FishingWaterSurface")
-    if directSurface and directSurface.Enabled then
-        return true
-    end
-
-    -- 2. Check direct ripple child on spot
-    local directRipple = spot:FindFirstChild("CowFishingWaterRipples") or spot:FindFirstChild("FishingWaterRipples")
-    if directRipple and directRipple.Parent then
-        local surfaceGui = directRipple:FindFirstChild("FishingWaterSurface")
-        if (surfaceGui and surfaceGui.Enabled) or not surfaceGui then
-            return true
-        end
-    end
-
-    -- 3. Check tracked active ripples (within 7 studs squared = 49 or descendant)
-    for ripple, _ in pairs(cache.activeRipples) do
-        if ripple and ripple.Parent then
-            local ripplePos = cache.getRipplePosition(ripple)
-            if ripplePos and (get3DDistanceSq(spotPos, ripplePos) <= 49 or ripple:IsDescendantOf(spot)) then
-                local surfaceGui = ripple:FindFirstChild("FishingWaterSurface")
-                if (surfaceGui and surfaceGui.Enabled) or not surfaceGui then
-                    return true
-                end
-            end
-        else
-            cache.activeRipples[ripple] = nil
-            cache.ripplePos[ripple] = nil
-        end
-    end
-
-    return false
 end
 
 function penESP.update()
@@ -5173,19 +5012,6 @@ function cache.sanitizeMemory(now)
         for part, _ in pairs(cache.solidObstacle) do
             if not part or not part.Parent then
                 cache.solidObstacle[part] = nil
-            end
-        end
-
-        for spot, _ in pairs(cache.fishingSpotPos) do
-            if not spot or not spot.Parent then
-                cache.fishingSpotPos[spot] = nil
-            end
-        end
-
-        for ripple, _ in pairs(cache.activeRipples) do
-            if not ripple or not ripple.Parent then
-                cache.activeRipples[ripple] = nil
-                cache.ripplePos[ripple] = nil
             end
         end
 
@@ -8269,31 +8095,16 @@ function farm.processGrassChomp(now, rootPos)
     end
 end
 
-function farm.processFishing(now, rootPos)
+function farm.processFishing(now)
     if not fishingEvent and cowRemotes then
         fishingEvent = cowRemotes:FindFirstChild("FishingRequest")
     end
-    if fishingEvent and (now - farm.castCooldown > 3) and (now - farm.lastFishingSearchTime > 0.3) then
+    -- 1.5 s for the server to answer the last cast
+    if fishingEvent and now - farm.castCooldown > 1.5 and now - farm.lastFishingSearchTime > 0.1 and autopilot.fishReady() then
         farm.lastFishingSearchTime = now
-        local nearestSpot = nil
-        local shortestDistSq = 2500
-        local fishingSpots = cache.getFishingSpots()
-
-        for _, spot in ipairs(fishingSpots) do
-            if spot.Parent then
-                local spotPos = cache.getSpotPosition(spot)
-                if spotPos then
-                    local distSq = get2DDistanceSq(rootPos, spotPos)
-                    if distSq < shortestDistSq and cache.isSpotAvailable(spot) then
-                        shortestDistSq = distSq
-                        nearestSpot = spot
-                    end
-                end
-            end
-        end
-
-        if nearestSpot then
-            fishingEvent:FireServer("Cast", nearestSpot)
+        local spot, _, dist = autopilot.fishingSpot()
+        if spot and dist <= 18 then -- FishingConfig.SpotRange
+            fishingEvent:FireServer("Cast", spot)
             farm.castCooldown = now
         end
     end
@@ -8504,7 +8315,7 @@ function updateHeartbeatConnection()
 
                 -- 4. Auto-Fishing Logic
                 if farm.autoFish and not (manatite and manatite.auto) and not (mithril and mithril.auto) then
-                    farm.processFishing(now, rootPos)
+                    farm.processFishing(now)
                 end
 
                 -- Threat clearing detection
@@ -8628,11 +8439,6 @@ do
         Flag = "Toggle_Fish",
         Callback = function(Value)
             farm.autoFish = Value
-            if Value then
-                cache.initRippleTracking()
-            else
-                cache.cleanupRippleTracking()
-            end
             updateHeartbeatConnection()
         end,
     })
@@ -16799,20 +16605,15 @@ function dailies.questActivity(profile, fq, rq)
     return false
 end
 
--- Auto-fish only casts within 50 studs of a spot; stand beside the nearest one if none is in range
+-- Auto-fish only casts within 18 studs of a spot; stand beside the nearest one with fish in it
 function dailies.goFishingSpot()
-    local r = root
-    local here = r and getRootPos(r)
-    if not here then return end
-    local best, bestD = nil, math.huge
-    for _, spot in ipairs(cache.getFishingSpots()) do
-        local pos = spot.Parent and cache.getSpotPosition(spot)
-        if pos then
-            local d = get2DDistanceSq(here, pos)
-            if d < bestD then best, bestD = pos, d end
-        end
+    if plr:GetAttribute("CowFishingActive") == true then return end -- leaving loses the fish
+    local _, pos, dist, loaded = autopilot.fishingSpot()
+    if pos and dist > autopilot.fish.RANGE then
+        caravan.land(CFrame.lookAt(pos + Vector3.new(0, 4, 8), pos + Vector3.new(0, 4, 0)), 20)
+    elseif loaded == 0 then
+        caravan.land(CFrame.new(autopilot.fish.DOCK + Vector3.new(0, 3.5, 0)), 20)
     end
-    if best and bestD > 40 * 40 then caravan.land(CFrame.new(best + Vector3.new(0, 4, 8), best), 20) end
 end
 
 function dailies.tick()
@@ -18410,7 +18211,7 @@ autopilot.wood = {
     kickId = 0,
 }
 
--- Every standing tree that gives a wanted wood. Trees on players' plots are left alone.
+-- Every standing tree that gives a wanted wood. Trees on players' plots and those that never fall are left alone.
 function autopilot.woodTrees(wants)
     local combat = require(cowGame.Shared.KickCombat)
     local hind = tonumber(plr:GetAttribute("CowUpgrade_HindStrength")) or 0
@@ -18418,7 +18219,7 @@ function autopilot.woodTrees(wants)
     for _, folder in ipairs({ getResourcesFolder() or false, world and world:FindFirstChild("Geometry") or false }) do
         for _, m in ipairs(folder and folder:GetDescendants() or {}) do
             if m:IsA("Model") and m:GetAttribute("CowGeneratedTree") == true and m:GetAttribute("CowTreeFelled") ~= true
-                and not m:GetAttribute("PlotOwnerUserId") and (tonumber(m:GetAttribute("GrowthProgress")) or 1) >= 1 then
+                and m:GetAttribute("CowTreeImmortal") ~= true and not m:GetAttribute("PlotOwnerUserId") and (tonumber(m:GetAttribute("GrowthProgress")) or 1) >= 1 then
                 local species = m:GetAttribute("Species")
                 local id = combat.WoodBySpecies[species]
                 if id and wants(id) then
@@ -18557,10 +18358,11 @@ function autopilot.chopTrees(go, wants, status)
 end
 
 -- ---------- Fishing: every fishing goal shares one session, as each cast can bring any of them ----------
+-- FISHING BEGIN (scripts/test_autopilot.py runs this block with stubs)
 autopilot.fish = {
     DOCK = Vector3.new(-673, 700.5, 50), -- Fisherman's dock: the spots only exist on the client around here
     RANGE = 16,          -- FishingConfig.SpotRange 18
-    COOLDOWN = 8.2,      -- FishingConfig.CooldownSeconds 8, counted from the start of the cast
+    COOLDOWN = 8,        -- FishingConfig.CooldownSeconds, counted from the start of the cast
     MAX_REFUSED = 8,
     CYCLE = 135,         -- FishingConfig.SpotCycleSeconds: one turn at the water per resource cycle
     readyAt = 0, casts = 0,
@@ -18575,9 +18377,16 @@ function autopilot.onFishing(a)
     elseif a.Phase == "Result" then
         f.caught = type(a.Result) == "table" and (a.Result.Id or a.Result.Kind) or nil
     elseif a.Phase == "Denied" then
-        f.readyAt = tonumber(a.ReadyAt) and a.ReadyAt + 0.2 or now + 1
+        -- A spot that just went quiet: on to the next one
+        f.readyAt = tonumber(a.ReadyAt) and a.ReadyAt + 0.2 or now + (a.Code == "SpotInactive" and 0.2 or 1)
     end
 end
+
+-- The server ignores a cast without an answer until the catch has been shown, 8.9 s after the last one started
+function autopilot.fishReady()
+    return plr:GetAttribute("CowFishingActive") ~= true and workspace:GetServerTimeNow() >= autopilot.fish.readyAt
+end
+-- FISHING END
 
 do
     local clientEvent = cowRemotes:FindFirstChild("ClientEvent")
@@ -18644,7 +18453,7 @@ function autopilot.fishSession(go)
         if spot and d > f.RANGE then
             caravan.teleport(CFrame.lookAt(pos + Vector3.new(0, 4, 8), pos + Vector3.new(0, 4, 0)))
             task.wait(0.5) -- the server has to see the cow at the spot first
-        elseif spot and workspace:GetServerTimeNow() >= f.readyAt then
+        elseif spot and autopilot.fishReady() then
             f.phase, f.code = nil, nil
             dailies.fire("FishingRequest", "Cast", spot)
             autopilot.waitFor(3, function() return f.phase ~= nil end)
@@ -18664,7 +18473,7 @@ function autopilot.fishSession(go)
             end
             if f.phase == nil then f.readyAt = workspace:GetServerTimeNow() + 2 end
         end
-        task.wait(0.2)
+        task.wait(0.1)
     end
 end
 
@@ -19837,7 +19646,6 @@ do
                 _G.CowHubDailiesToken = nil
                 _G.CowHubBakeToken = nil
                 _G.CowHubSmithToken = nil
-                cache.cleanupRippleTracking()
                 dodge.auto = false
 
                 if manatite then
@@ -19995,4 +19803,4 @@ end
 -- ==========================
 afkRelog.startTimer()
 afkRelog.checkAndResumeState()
--- @build cc5335e2dc432b16
+-- @build 33e4467d15fbbd4d

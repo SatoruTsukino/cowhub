@@ -122,7 +122,7 @@ function updateHeartbeatConnection()
 
                 -- 4. Auto-Fishing Logic
                 if farm.autoFish and not (manatite and manatite.auto) and not (mithril and mithril.auto) then
-                    farm.processFishing(now, rootPos)
+                    farm.processFishing(now)
                 end
 
                 -- Threat clearing detection

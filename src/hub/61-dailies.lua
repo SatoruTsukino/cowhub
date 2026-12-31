@@ -397,20 +397,15 @@ function dailies.questActivity(profile, fq, rq)
     return false
 end
 
--- Auto-fish only casts within 50 studs of a spot; stand beside the nearest one if none is in range
+-- Auto-fish only casts within 18 studs of a spot; stand beside the nearest one with fish in it
 function dailies.goFishingSpot()
-    local r = root
-    local here = r and getRootPos(r)
-    if not here then return end
-    local best, bestD = nil, math.huge
-    for _, spot in ipairs(cache.getFishingSpots()) do
-        local pos = spot.Parent and cache.getSpotPosition(spot)
-        if pos then
-            local d = get2DDistanceSq(here, pos)
-            if d < bestD then best, bestD = pos, d end
-        end
+    if plr:GetAttribute("CowFishingActive") == true then return end -- leaving loses the fish
+    local _, pos, dist, loaded = autopilot.fishingSpot()
+    if pos and dist > autopilot.fish.RANGE then
+        caravan.land(CFrame.lookAt(pos + Vector3.new(0, 4, 8), pos + Vector3.new(0, 4, 0)), 20)
+    elseif loaded == 0 then
+        caravan.land(CFrame.new(autopilot.fish.DOCK + Vector3.new(0, 3.5, 0)), 20)
     end
-    if best and bestD > 40 * 40 then caravan.land(CFrame.new(best + Vector3.new(0, 4, 8), best), 20) end
 end
 
 function dailies.tick()

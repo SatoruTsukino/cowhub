@@ -113,46 +113,6 @@ function cache.getGrassNodes()
     return cache.grassNodes
 end
 
-function cache.getFishingSpotsFolder()
-    if fishingSpotsFolder and fishingSpotsFolder.Parent then return fishingSpotsFolder end
-    fishingSpotsFolder = workspace:FindFirstChild("Fishing Spots") or workspace:FindFirstChild("FishingSpots")
-    if not fishingSpotsFolder and cache.cowWorldRef and cache.cowWorldRef.Parent then
-        fishingSpotsFolder = cache.cowWorldRef:FindFirstChild("Fishing Spots", true) or cache.cowWorldRef:FindFirstChild("FishingSpots", true)
-    end
-    return fishingSpotsFolder
-end
-
-function cache.getFishingSpots()
-    local now = os.clock()
-    if now - cache.lastFishingSpotsTime > 5 or #cache.fishingSpots == 0 then
-        cache.lastFishingSpotsTime = now
-        local folder = cache.getFishingSpotsFolder()
-        if folder then
-            table.clear(cache.fishingSpots)
-            for _, spot in ipairs(folder:GetChildren()) do
-                if (spot:IsA("BasePart") or spot:IsA("Model")) and spot.Parent then
-                    table.insert(cache.fishingSpots, spot)
-                end
-            end
-        end
-    end
-    return cache.fishingSpots
-end
-
-function cache.getSpotPosition(spot)
-    if not spot or not spot.Parent then
-        cache.fishingSpotPos[spot] = nil
-        return nil
-    end
-    local pos = cache.fishingSpotPos[spot]
-    if pos then return pos end
-    pos = spot:IsA("Model") and spot:GetPivot().Position or (spot:IsA("BasePart") and spot.Position)
-    if pos then
-        cache.fishingSpotPos[spot] = pos
-    end
-    return pos
-end
-
 do
     local function isValidGrassNodeID(id)
         if type(id) ~= "string" or id == "" then return false end

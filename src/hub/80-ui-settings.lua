@@ -168,7 +168,6 @@ do
                 _G.CowHubDailiesToken = nil
                 _G.CowHubBakeToken = nil
                 _G.CowHubSmithToken = nil
-                cache.cleanupRippleTracking()
                 dodge.auto = false
 
                 if manatite then

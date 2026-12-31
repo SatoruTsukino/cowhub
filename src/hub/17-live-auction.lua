@@ -131,19 +131,6 @@ function cache.sanitizeMemory(now)
             end
         end
 
-        for spot, _ in pairs(cache.fishingSpotPos) do
-            if not spot or not spot.Parent then
-                cache.fishingSpotPos[spot] = nil
-            end
-        end
-
-        for ripple, _ in pairs(cache.activeRipples) do
-            if not ripple or not ripple.Parent then
-                cache.activeRipples[ripple] = nil
-                cache.ripplePos[ripple] = nil
-            end
-        end
-
         for mob, _ in pairs(cache.mobAttackOriginPart) do
             if not mob or not mob.Parent then
                 cache.mobAttackOriginPart[mob] = nil

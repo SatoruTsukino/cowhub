@@ -183,7 +183,7 @@ autopilot.wood = {
     kickId = 0,
 }
 
--- Every standing tree that gives a wanted wood. Trees on players' plots are left alone.
+-- Every standing tree that gives a wanted wood. Trees on players' plots and those that never fall are left alone.
 function autopilot.woodTrees(wants)
     local combat = require(cowGame.Shared.KickCombat)
     local hind = tonumber(plr:GetAttribute("CowUpgrade_HindStrength")) or 0
@@ -191,7 +191,7 @@ function autopilot.woodTrees(wants)
     for _, folder in ipairs({ getResourcesFolder() or false, world and world:FindFirstChild("Geometry") or false }) do
         for _, m in ipairs(folder and folder:GetDescendants() or {}) do
             if m:IsA("Model") and m:GetAttribute("CowGeneratedTree") == true and m:GetAttribute("CowTreeFelled") ~= true
-                and not m:GetAttribute("PlotOwnerUserId") and (tonumber(m:GetAttribute("GrowthProgress")) or 1) >= 1 then
+                and m:GetAttribute("CowTreeImmortal") ~= true and not m:GetAttribute("PlotOwnerUserId") and (tonumber(m:GetAttribute("GrowthProgress")) or 1) >= 1 then
                 local species = m:GetAttribute("Species")
                 local id = combat.WoodBySpecies[species]
                 if id and wants(id) then
@@ -330,10 +330,11 @@ function autopilot.chopTrees(go, wants, status)
 end
 
 -- ---------- Fishing: every fishing goal shares one session, as each cast can bring any of them ----------
+-- FISHING BEGIN (scripts/test_autopilot.py runs this block with stubs)
 autopilot.fish = {
     DOCK = Vector3.new(-673, 700.5, 50), -- Fisherman's dock: the spots only exist on the client around here
     RANGE = 16,          -- FishingConfig.SpotRange 18
-    COOLDOWN = 8.2,      -- FishingConfig.CooldownSeconds 8, counted from the start of the cast
+    COOLDOWN = 8,        -- FishingConfig.CooldownSeconds, counted from the start of the cast
     MAX_REFUSED = 8,
     CYCLE = 135,         -- FishingConfig.SpotCycleSeconds: one turn at the water per resource cycle
     readyAt = 0, casts = 0,
@@ -348,9 +349,16 @@ function autopilot.onFishing(a)
     elseif a.Phase == "Result" then
         f.caught = type(a.Result) == "table" and (a.Result.Id or a.Result.Kind) or nil
     elseif a.Phase == "Denied" then
-        f.readyAt = tonumber(a.ReadyAt) and a.ReadyAt + 0.2 or now + 1
+        -- A spot that just went quiet: on to the next one
+        f.readyAt = tonumber(a.ReadyAt) and a.ReadyAt + 0.2 or now + (a.Code == "SpotInactive" and 0.2 or 1)
     end
 end
+
+-- The server ignores a cast without an answer until the catch has been shown, 8.9 s after the last one started
+function autopilot.fishReady()
+    return plr:GetAttribute("CowFishingActive") ~= true and workspace:GetServerTimeNow() >= autopilot.fish.readyAt
+end
+-- FISHING END
 
 do
     local clientEvent = cowRemotes:FindFirstChild("ClientEvent")
@@ -417,7 +425,7 @@ function autopilot.fishSession(go)
         if spot and d > f.RANGE then
             caravan.teleport(CFrame.lookAt(pos + Vector3.new(0, 4, 8), pos + Vector3.new(0, 4, 0)))
             task.wait(0.5) -- the server has to see the cow at the spot first
-        elseif spot and workspace:GetServerTimeNow() >= f.readyAt then
+        elseif spot and autopilot.fishReady() then
             f.phase, f.code = nil, nil
             dailies.fire("FishingRequest", "Cast", spot)
             autopilot.waitFor(3, function() return f.phase ~= nil end)
@@ -437,7 +445,7 @@ function autopilot.fishSession(go)
             end
             if f.phase == nil then f.readyAt = workspace:GetServerTimeNow() + 2 end
         end
-        task.wait(0.2)
+        task.wait(0.1)
     end
 end
 

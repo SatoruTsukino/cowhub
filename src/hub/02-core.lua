@@ -212,7 +212,6 @@ local cowRemotes = cowGame:WaitForChild("Remotes")
 local chompEvent = cowRemotes:WaitForChild("ChompRequest")
 local fishingEvent = cowRemotes:FindFirstChild("FishingRequest") or cowRemotes:WaitForChild("FishingRequest", 5)
 local skinAuction = cowGame:WaitForChild("SkinAuction")
-local fishingSpotsFolder = workspace:FindFirstChild("Fishing Spots") or workspace:WaitForChild("Fishing Spots", 5)
 
 -- Drain unhandled spam remotes to prevent 1024 engine queue exhaustion
 task.spawn(function()

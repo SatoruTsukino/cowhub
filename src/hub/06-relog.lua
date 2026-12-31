@@ -258,7 +258,6 @@ function afkRelog.checkAndResumeState()
         end
         if f.AutoFish then
             farm.autoFish = true
-            cache.initRippleTracking()
             pcall(function() Window:Set("Toggle_Fish", true) end)
         end
 

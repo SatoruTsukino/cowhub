@@ -278,31 +278,16 @@ function farm.processGrassChomp(now, rootPos)
     end
 end
 
-function farm.processFishing(now, rootPos)
+function farm.processFishing(now)
     if not fishingEvent and cowRemotes then
         fishingEvent = cowRemotes:FindFirstChild("FishingRequest")
     end
-    if fishingEvent and (now - farm.castCooldown > 3) and (now - farm.lastFishingSearchTime > 0.3) then
+    -- 1.5 s for the server to answer the last cast
+    if fishingEvent and now - farm.castCooldown > 1.5 and now - farm.lastFishingSearchTime > 0.1 and autopilot.fishReady() then
         farm.lastFishingSearchTime = now
-        local nearestSpot = nil
-        local shortestDistSq = 2500
-        local fishingSpots = cache.getFishingSpots()
-
-        for _, spot in ipairs(fishingSpots) do
-            if spot.Parent then
-                local spotPos = cache.getSpotPosition(spot)
-                if spotPos then
-                    local distSq = get2DDistanceSq(rootPos, spotPos)
-                    if distSq < shortestDistSq and cache.isSpotAvailable(spot) then
-                        shortestDistSq = distSq
-                        nearestSpot = spot
-                    end
-                end
-            end
-        end
-
-        if nearestSpot then
-            fishingEvent:FireServer("Cast", nearestSpot)
+        local spot, _, dist = autopilot.fishingSpot()
+        if spot and dist <= 18 then -- FishingConfig.SpotRange
+            fishingEvent:FireServer("Cast", spot)
             farm.castCooldown = now
         end
     end

@@ -93,11 +93,6 @@ do
         Flag = "Toggle_Fish",
         Callback = function(Value)
             farm.autoFish = Value
-            if Value then
-                cache.initRippleTracking()
-            else
-                cache.cleanupRippleTracking()
-            end
             updateHeartbeatConnection()
         end,
     })
