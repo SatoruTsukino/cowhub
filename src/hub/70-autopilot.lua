@@ -121,11 +121,17 @@ function autopilot.busyReason()
     return nil
 end
 
--- Calories earned per hour over at least RATE_SAMPLE seconds, all sources (spending is ignored)
+-- AUTOPILOT RATE BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- Calories earned per hour over at least RATE_SAMPLE seconds (spending is ignored). With field raids only the raids
+-- count, with the way back to camp and the bag it pays out: hours of fishing made every rebirth look too far off
 function autopilot.trackRate(held)
     local r, now = autopilot.rate, os.clock()
-    -- Not while the other farms go first: they earn little, and the rebirth would look further off than it is
-    if r.lastAt and not autopilot.lanternWait then
+    local counts = not autopilot.lanternWait
+    if autopilot.filler == "Field Raid" and not autopilot.noRaids then
+        if fieldraid.inRaid() or plr:GetAttribute("CowFieldRaidRewardRoom") ~= nil then r.raidAt = now end
+        counts = r.raidAt ~= nil and now - r.raidAt < 15
+    end
+    if r.lastAt and counts then
         r.gained += math.max(held - r.lastHeld, 0)
         r.seconds += math.min(now - r.lastAt, 60)
     end
@@ -133,21 +139,23 @@ function autopilot.trackRate(held)
     if r.seconds >= autopilot.RATE_SAMPLE then r.perHour = r.gained / r.seconds * 3600 end
 end
 
--- Kept on disk: after a reload Autopilot would raid for half an hour just to find out again that the rebirth is too far off
+-- Starts over with every rebirth, also one done by hand, and with another farm. Kept on disk: after a reload Autopilot
+-- would raid for half an hour just to find out again that the rebirth is too far off
 function autopilot.keepRate(rebirths)
     local r, path = autopilot.rate, hub.accountPath(autopilot.RATE_FILE, true)
-    if not r.loaded then
-        r.loaded, r.savedAt = true, os.clock()
+    local key = rebirths .. " " .. autopilot.filler
+    if r.key ~= key then
+        r.key, r.savedAt, r.gained, r.seconds = key, os.clock(), 0, 0
         local ok, data = pcall(function() return isfile(path) and HttpService:JSONDecode(readfile(path)) end)
-        if ok and type(data) == "table" and data.rebirths == rebirths and r.seconds == 0
-            and tonumber(data.gained) and tonumber(data.seconds) then
+        if ok and type(data) == "table" and data.key == key and tonumber(data.gained) and tonumber(data.seconds) then
             r.gained, r.seconds = tonumber(data.gained), tonumber(data.seconds)
         end
     elseif os.clock() - r.savedAt > 60 and writefile then
         r.savedAt = os.clock()
-        pcall(writefile, path, HttpService:JSONEncode({ rebirths = rebirths, gained = r.gained, seconds = r.seconds }))
+        pcall(writefile, path, HttpService:JSONEncode({ key = key, gained = r.gained, seconds = r.seconds }))
     end
 end
+-- AUTOPILOT RATE END
 
 -- Maxes every upgrade as soon as there are Calories for it, in bursts, in raids too
 function autopilot.buyUpgrades(alive, need)
@@ -313,7 +321,6 @@ function autopilot.doRebirth(token, profile)
     if ok and done then
         autopilot.fails = 0
         autopilot.done += 1
-        autopilot.rate.gained, autopilot.rate.seconds = 0, 0
         safeNotify({ Title = "Autopilot", Content = "Rebirth done. Back to farming.", Duration = 5 })
         return
     end

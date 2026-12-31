@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the WOOD, FISHING, WOOD TURN, FISHING TURN, GRASS PICK, AUTOPILOT MATH, MINE, GEAR, LOCK and SETTINGS blocks, the CARAVAN ROAD and LAND blocks, and the RAFT HOME,
+"""Runs the WOOD, FISHING, WOOD TURN, FISHING TURN, GRASS PICK, RAID CHEST, RAID WALK, AUTOPILOT RATE, AUTOPILOT MATH, MINE, GEAR, LOCK and SETTINGS blocks, the CARAVAN ROAD and LAND blocks, and the RAFT HOME,
 RAFT DOCK, PROMPT DISMISS, GROUND RECOVERY and DAILIES QUEST blocks of the hub (src/hub) under the luau CLI.
 
 Usage: python3 scripts/test_autopilot.py
@@ -858,6 +858,63 @@ print("grass ok")
 """
 
 
+RAID_CHECKS = """
+local clock, delays, moves = 0, {}, 0
+local os = { clock = function() return clock end }
+local task = { delay = function(t, fn) table.insert(delays, { clock + t, fn }) end }
+local workspace = { GetServerTimeNow = function() return clock end }
+local fieldraid = { chestLevels = {}, level = 1, lastMove = 0, goalAt = 0 }
+local root = { AssemblyLinearVelocity = { X = 0, Z = -30 } }
+local humanoid = { MoveTo = function() moves += 1 end }
+--RAID
+local function pass(t)
+    clock = t
+    for i = #delays, 1, -1 do if delays[i][1] <= t then table.remove(delays, i)[2]() end end
+end
+local f = fieldraid
+f.chestEvent({ Kind = "ChestOpening", Token = "a", Until = 44 }) assert(f.chestBusy and f.chestToken == "a")
+f.chestEvent({ Kind = "ChestOpeningEnded", Token = "a" }) assert(not f.chestBusy, "closed")
+clock = 43 f.chestEvent({ Kind = "ChestOpening", Token = "b", Until = 87 })
+pass(44) assert(f.chestBusy, "the first chest's timer leaves the second alone")
+f.chestEvent({ Kind = "ChestOpeningEnded", Token = "a" }) assert(f.chestBusy, "so does its late end")
+pass(87) assert(not f.chestBusy, "never closed: its own timeout")
+local mt = { __sub = function(a, b) return { Magnitude = math.abs(a.x - b.x) } end }
+local function P(x) return setmetatable({ x = x }, mt) end
+f.moveGoal(P(0), 100) f.moveGoal(P(1), 100.3) assert(moves == 1, "same goal: steady heading")
+f.moveGoal(P(9), 100.4) assert(moves == 2, "the goal moved")
+root.AssemblyLinearVelocity = { X = 0, Z = 0 } f.moveGoal(P(9), 100.5) assert(moves == 3, "standing after a hop: on at once")
+print("raid ok")
+"""
+
+
+RATE_CHECKS = """
+local clock, raid, disk = 0, false, nil
+local os = { clock = function() return clock end }
+local fieldraid = { inRaid = function() return raid end }
+local plr = { GetAttribute = function() return nil end }
+local hub = { accountPath = function(p) return p end }
+local HttpService = { JSONEncode = function(_, t) return t end, JSONDecode = function(_, t) return t end }
+local function isfile() return disk ~= nil end
+local function readfile() return disk end
+local function writefile(_, t) disk = t end
+local autopilot = { filler = "Field Raid", RATE_SAMPLE = 300, RATE_FILE = "f", rate = { gained = 0, seconds = 0 } }
+--RATE
+local r, held = autopilot.rate, 0
+local function run(secs, perSecond, rebirths)
+    for _ = 1, secs do clock += 1 held += perSecond autopilot.keepRate(rebirths) autopilot.trackRate(held) end
+end
+run(3600, 1, 18) assert(r.seconds == 0 and r.perHour == nil, "fishing says nothing about raids")
+raid = true autopilot.lanternWait = true run(400, 1000, 18) raid = false run(3600, 1, 18)
+assert(r.perHour > 3.4e6 and r.perHour < 3.7e6 and r.seconds < 420, "only the raid counts, also one for upgrades")
+autopilot.rate = { gained = 0, seconds = 0 } r = autopilot.rate autopilot.keepRate(18) assert(r.seconds > 390, "carries on after a reload")
+autopilot.keepRate(19) assert(r.seconds == 0, "another rebirth, by hand too: from the start")
+disk = { rebirths = 19, gained = 8, seconds = 37352 } r.key = nil autopilot.keepRate(19) assert(r.seconds == 0, "an old file with the fishing in it")
+autopilot.filler = "Grazing" run(400, 10, 19) assert(r.seconds == 0, "waiting for lanterns: the other farms earn little")
+autopilot.lanternWait = false run(400, 10, 19) assert(math.abs(r.perHour - 36000) < 200, "grazing counts all the time")
+print("rate ok")
+"""
+
+
 def block(text, name):
     begin, end = f"-- {name} BEGIN", f"-- {name} END"
     if text.count(begin) != 1 or text.count(end) != 1:
@@ -873,6 +930,8 @@ def main():
             "fishing": FISHING_CHECKS.replace("--FISHING", block(text, "FISHING")),
             "turns": TURN_CHECKS.replace("--TURNS", block(text, "WOOD TURN") + "\n" + block(text, "FISHING TURN")),
             "grass": GRASS_CHECKS.replace("--GRASS", block(text, "GRASS PICK")),
+            "raid": RAID_CHECKS.replace("--RAID", block(text, "RAID CHEST") + "\n" + block(text, "RAID WALK")),
+            "rate": RATE_CHECKS.replace("--RATE", block(text, "AUTOPILOT RATE")),
             "road": ROAD_STUB + block(text, "CARAVAN ROAD") + ROAD_CHECKS,
             "land": LAND_CHECKS.replace("--LAND", block(text, "CARAVAN LAND")),
             "home": HOME_CHECKS.replace("--HOME", block(text, "RAFT HOME")),

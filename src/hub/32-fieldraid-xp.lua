@@ -139,6 +139,11 @@ function fieldraid.biteFood(part, now)
     if chomp.send(part:GetAttribute("NodeId"), part, now) then fieldraid.xpSent(part) end
 end
 
+-- Autopilot raids for Calories: field 10 pays far more of them than the way down, so no exit for XP or for a luckier chest
+function fieldraid.forCalories()
+    return autopilot.running and autopilot.filler == "Field Raid"
+end
+
 function fieldraid.xpTick(now, rootPos)
     local x = fieldraid.xp
     if fieldraid.level < 10 then
@@ -175,7 +180,7 @@ function fieldraid.xpTick(now, rootPos)
     local _, _, ogreAlive = fieldraid.ogreState(now)
     local ogreDead = fieldraid.boss.max > 0 and fieldraid.boss.hp <= 0
     local cleared = (x.visitedMid or ogreDead) and not highPack and not ogreAlive and kind ~= "Secondary"
-    if cleared and fieldraid.xpMarginalExit(now, rootPos) then
+    if cleared and not fieldraid.forCalories() and fieldraid.xpMarginalExit(now, rootPos) then
         fieldraid.leaving, fieldraid.exitVia = "xp rate dropped", "ferry"
         fieldraid.path, fieldraid.pathTarget = nil, nil
         return
@@ -215,6 +220,27 @@ function fieldraid.xpTick(now, rootPos)
     fieldraid.travel(Vector3.new(x.sweepDir > 0 and maxX or minX, rootPos.Y, midZ), now, true)
     fieldraid.setStatus("XP F10: patrolling" .. tag)
 end
+
+-- RAID CHEST BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- The server holds the cow until CloseChest is sent. Only the open chest's own end or timeout may clear it:
+-- the last chest's timer did, the new one was never closed and the cow stood there for 44 s
+function fieldraid.chestEvent(msg)
+    local token = msg.Token
+    if msg.Kind == "ChestOpeningEnded" then
+        if token == nil or token == fieldraid.chestToken then fieldraid.chestBusy = false end
+        return
+    end
+    fieldraid.chestBusy = true
+    fieldraid.chestToken, fieldraid.chestOpenedAt, fieldraid.chestClosed = token, os.clock(), false
+    fieldraid.chestLevels[fieldraid.level] = true
+    local untilT = tonumber(msg.Until)
+    local secs = untilT and math.clamp(untilT - workspace:GetServerTimeNow(), 1, 90) or 8
+    fieldraid.chestUntil = os.clock() + secs
+    task.delay(secs, function()
+        if fieldraid.chestToken == token then fieldraid.chestBusy = false end
+    end)
+end
+-- RAID CHEST END
 
 function fieldraid.tick(now, rootPos)
     if now - fieldraid.lastTick < 0.1 then return end
@@ -298,7 +324,7 @@ function fieldraid.tick(now, rootPos)
     end
     -- Luck pot running out: head for the ferry so the meadow gold chest (tier 3) still rolls with it
     if fieldraid.luckUntil and fieldraid.focus ~= "Grazing" and fieldraid.level >= 9 and not fieldraid.leaving
-        and now >= fieldraid.luckUntil - 15 then
+        and not fieldraid.forCalories() and now >= fieldraid.luckUntil - 15 then
         fieldraid.leaving, fieldraid.exitVia = "luck pot ending", "ferry"
         fieldraid.path, fieldraid.pathTarget = nil, nil
     end
@@ -444,18 +470,8 @@ do
                 end
             elseif kind == "Bag" then
                 fieldraid.bagCalories = tonumber(msg.Calories) or fieldraid.bagCalories
-            elseif kind == "ChestOpening" then
-                fieldraid.chestBusy = true
-                fieldraid.chestToken, fieldraid.chestOpenedAt, fieldraid.chestClosed = msg.Token, os.clock(), false
-                fieldraid.chestLevels[fieldraid.level] = true
-                local untilT = tonumber(msg.Until)
-                local secs = untilT and math.clamp(untilT - workspace:GetServerTimeNow(), 1, 90) or 8
-                fieldraid.chestUntil = os.clock() + secs
-                task.delay(secs, function()
-                    fieldraid.chestBusy = false
-                end)
-            elseif kind == "ChestOpeningEnded" then
-                fieldraid.chestBusy = false
+            elseif kind == "ChestOpening" or kind == "ChestOpeningEnded" then
+                fieldraid.chestEvent(msg)
             elseif kind == "Ended" or kind == "Leaving" then
                 fieldraid.leaving, fieldraid.grazeRun, fieldraid.chestBusy = false, nil, false
                 table.clear(fieldraid.hazards)

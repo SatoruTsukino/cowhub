@@ -556,17 +556,20 @@ function fieldraid.walkTo(target, now, free)
     fieldraid.moveGoal(goal, now)
 end
 
--- MoveTo only when the goal really moved (or every second, MoveTo times out at 8 s): steady heading
+-- RAID WALK BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- MoveTo only when the goal really moved (or every second, MoveTo times out at 8 s): steady heading.
+-- A cow that stands (a dodge hop ends its walk) is sent on at once
 function fieldraid.moveGoal(goal, now)
-    local last = fieldraid.lastGoal
+    local last, v = fieldraid.lastGoal, root.AssemblyLinearVelocity
     -- lastMove == goalAt: no other MoveTo (dodge, meadow, start) redirected the cow since
-    if last and fieldraid.lastMove == fieldraid.goalAt and now - fieldraid.goalAt < 1 then
+    if last and v.X * v.X + v.Z * v.Z > 4 and fieldraid.lastMove == fieldraid.goalAt and now - fieldraid.goalAt < 1 then
         local moved = (last - goal).Magnitude
         if moved < 1.5 or (now - fieldraid.goalAt < 0.15 and moved < 8) then return end
     end
     fieldraid.lastGoal, fieldraid.lastMove, fieldraid.goalAt = goal, now, now
     humanoid:MoveTo(goal)
 end
+-- RAID WALK END
 
 function fieldraid.stopWalk()
     fieldraid.path, fieldraid.pathTarget, fieldraid.lastGoal = nil, nil, nil

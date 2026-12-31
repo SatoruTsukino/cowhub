@@ -1,5 +1,5 @@
 -- @file 00-boot.lua
--- Cow Hub [24f04a4] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
+-- Cow Hub [8e72068] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
 -- Optimized for high framerates, zero-allocation math, memory safety, and executor stability.
 
 if not game:IsLoaded() then
@@ -141,7 +141,7 @@ do
 end
 
 local Window = Rayfield:CreateWindow({
-    Name = "Cow Hub [24f04a4]",
+    Name = "Cow Hub [8e72068]",
     Subtitle = "by Gemini & I",
     showIconOnly = true,
     theme = "frost",
@@ -6646,17 +6646,20 @@ function fieldraid.walkTo(target, now, free)
     fieldraid.moveGoal(goal, now)
 end
 
--- MoveTo only when the goal really moved (or every second, MoveTo times out at 8 s): steady heading
+-- RAID WALK BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- MoveTo only when the goal really moved (or every second, MoveTo times out at 8 s): steady heading.
+-- A cow that stands (a dodge hop ends its walk) is sent on at once
 function fieldraid.moveGoal(goal, now)
-    local last = fieldraid.lastGoal
+    local last, v = fieldraid.lastGoal, root.AssemblyLinearVelocity
     -- lastMove == goalAt: no other MoveTo (dodge, meadow, start) redirected the cow since
-    if last and fieldraid.lastMove == fieldraid.goalAt and now - fieldraid.goalAt < 1 then
+    if last and v.X * v.X + v.Z * v.Z > 4 and fieldraid.lastMove == fieldraid.goalAt and now - fieldraid.goalAt < 1 then
         local moved = (last - goal).Magnitude
         if moved < 1.5 or (now - fieldraid.goalAt < 0.15 and moved < 8) then return end
     end
     fieldraid.lastGoal, fieldraid.lastMove, fieldraid.goalAt = goal, now, now
     humanoid:MoveTo(goal)
 end
+-- RAID WALK END
 
 function fieldraid.stopWalk()
     fieldraid.path, fieldraid.pathTarget, fieldraid.lastGoal = nil, nil, nil
@@ -7174,6 +7177,11 @@ function fieldraid.biteFood(part, now)
     if chomp.send(part:GetAttribute("NodeId"), part, now) then fieldraid.xpSent(part) end
 end
 
+-- Autopilot raids for Calories: field 10 pays far more of them than the way down, so no exit for XP or for a luckier chest
+function fieldraid.forCalories()
+    return autopilot.running and autopilot.filler == "Field Raid"
+end
+
 function fieldraid.xpTick(now, rootPos)
     local x = fieldraid.xp
     if fieldraid.level < 10 then
@@ -7210,7 +7218,7 @@ function fieldraid.xpTick(now, rootPos)
     local _, _, ogreAlive = fieldraid.ogreState(now)
     local ogreDead = fieldraid.boss.max > 0 and fieldraid.boss.hp <= 0
     local cleared = (x.visitedMid or ogreDead) and not highPack and not ogreAlive and kind ~= "Secondary"
-    if cleared and fieldraid.xpMarginalExit(now, rootPos) then
+    if cleared and not fieldraid.forCalories() and fieldraid.xpMarginalExit(now, rootPos) then
         fieldraid.leaving, fieldraid.exitVia = "xp rate dropped", "ferry"
         fieldraid.path, fieldraid.pathTarget = nil, nil
         return
@@ -7250,6 +7258,27 @@ function fieldraid.xpTick(now, rootPos)
     fieldraid.travel(Vector3.new(x.sweepDir > 0 and maxX or minX, rootPos.Y, midZ), now, true)
     fieldraid.setStatus("XP F10: patrolling" .. tag)
 end
+
+-- RAID CHEST BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- The server holds the cow until CloseChest is sent. Only the open chest's own end or timeout may clear it:
+-- the last chest's timer did, the new one was never closed and the cow stood there for 44 s
+function fieldraid.chestEvent(msg)
+    local token = msg.Token
+    if msg.Kind == "ChestOpeningEnded" then
+        if token == nil or token == fieldraid.chestToken then fieldraid.chestBusy = false end
+        return
+    end
+    fieldraid.chestBusy = true
+    fieldraid.chestToken, fieldraid.chestOpenedAt, fieldraid.chestClosed = token, os.clock(), false
+    fieldraid.chestLevels[fieldraid.level] = true
+    local untilT = tonumber(msg.Until)
+    local secs = untilT and math.clamp(untilT - workspace:GetServerTimeNow(), 1, 90) or 8
+    fieldraid.chestUntil = os.clock() + secs
+    task.delay(secs, function()
+        if fieldraid.chestToken == token then fieldraid.chestBusy = false end
+    end)
+end
+-- RAID CHEST END
 
 function fieldraid.tick(now, rootPos)
     if now - fieldraid.lastTick < 0.1 then return end
@@ -7333,7 +7362,7 @@ function fieldraid.tick(now, rootPos)
     end
     -- Luck pot running out: head for the ferry so the meadow gold chest (tier 3) still rolls with it
     if fieldraid.luckUntil and fieldraid.focus ~= "Grazing" and fieldraid.level >= 9 and not fieldraid.leaving
-        and now >= fieldraid.luckUntil - 15 then
+        and not fieldraid.forCalories() and now >= fieldraid.luckUntil - 15 then
         fieldraid.leaving, fieldraid.exitVia = "luck pot ending", "ferry"
         fieldraid.path, fieldraid.pathTarget = nil, nil
     end
@@ -7479,18 +7508,8 @@ do
                 end
             elseif kind == "Bag" then
                 fieldraid.bagCalories = tonumber(msg.Calories) or fieldraid.bagCalories
-            elseif kind == "ChestOpening" then
-                fieldraid.chestBusy = true
-                fieldraid.chestToken, fieldraid.chestOpenedAt, fieldraid.chestClosed = msg.Token, os.clock(), false
-                fieldraid.chestLevels[fieldraid.level] = true
-                local untilT = tonumber(msg.Until)
-                local secs = untilT and math.clamp(untilT - workspace:GetServerTimeNow(), 1, 90) or 8
-                fieldraid.chestUntil = os.clock() + secs
-                task.delay(secs, function()
-                    fieldraid.chestBusy = false
-                end)
-            elseif kind == "ChestOpeningEnded" then
-                fieldraid.chestBusy = false
+            elseif kind == "ChestOpening" or kind == "ChestOpeningEnded" then
+                fieldraid.chestEvent(msg)
             elseif kind == "Ended" or kind == "Leaving" then
                 fieldraid.leaving, fieldraid.grazeRun, fieldraid.chestBusy = false, nil, false
                 table.clear(fieldraid.hazards)
@@ -17755,11 +17774,17 @@ function autopilot.busyReason()
     return nil
 end
 
--- Calories earned per hour over at least RATE_SAMPLE seconds, all sources (spending is ignored)
+-- AUTOPILOT RATE BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- Calories earned per hour over at least RATE_SAMPLE seconds (spending is ignored). With field raids only the raids
+-- count, with the way back to camp and the bag it pays out: hours of fishing made every rebirth look too far off
 function autopilot.trackRate(held)
     local r, now = autopilot.rate, os.clock()
-    -- Not while the other farms go first: they earn little, and the rebirth would look further off than it is
-    if r.lastAt and not autopilot.lanternWait then
+    local counts = not autopilot.lanternWait
+    if autopilot.filler == "Field Raid" and not autopilot.noRaids then
+        if fieldraid.inRaid() or plr:GetAttribute("CowFieldRaidRewardRoom") ~= nil then r.raidAt = now end
+        counts = r.raidAt ~= nil and now - r.raidAt < 15
+    end
+    if r.lastAt and counts then
         r.gained += math.max(held - r.lastHeld, 0)
         r.seconds += math.min(now - r.lastAt, 60)
     end
@@ -17767,21 +17792,23 @@ function autopilot.trackRate(held)
     if r.seconds >= autopilot.RATE_SAMPLE then r.perHour = r.gained / r.seconds * 3600 end
 end
 
--- Kept on disk: after a reload Autopilot would raid for half an hour just to find out again that the rebirth is too far off
+-- Starts over with every rebirth, also one done by hand, and with another farm. Kept on disk: after a reload Autopilot
+-- would raid for half an hour just to find out again that the rebirth is too far off
 function autopilot.keepRate(rebirths)
     local r, path = autopilot.rate, hub.accountPath(autopilot.RATE_FILE, true)
-    if not r.loaded then
-        r.loaded, r.savedAt = true, os.clock()
+    local key = rebirths .. " " .. autopilot.filler
+    if r.key ~= key then
+        r.key, r.savedAt, r.gained, r.seconds = key, os.clock(), 0, 0
         local ok, data = pcall(function() return isfile(path) and HttpService:JSONDecode(readfile(path)) end)
-        if ok and type(data) == "table" and data.rebirths == rebirths and r.seconds == 0
-            and tonumber(data.gained) and tonumber(data.seconds) then
+        if ok and type(data) == "table" and data.key == key and tonumber(data.gained) and tonumber(data.seconds) then
             r.gained, r.seconds = tonumber(data.gained), tonumber(data.seconds)
         end
     elseif os.clock() - r.savedAt > 60 and writefile then
         r.savedAt = os.clock()
-        pcall(writefile, path, HttpService:JSONEncode({ rebirths = rebirths, gained = r.gained, seconds = r.seconds }))
+        pcall(writefile, path, HttpService:JSONEncode({ key = key, gained = r.gained, seconds = r.seconds }))
     end
 end
+-- AUTOPILOT RATE END
 
 -- Maxes every upgrade as soon as there are Calories for it, in bursts, in raids too
 function autopilot.buyUpgrades(alive, need)
@@ -17947,7 +17974,6 @@ function autopilot.doRebirth(token, profile)
     if ok and done then
         autopilot.fails = 0
         autopilot.done += 1
-        autopilot.rate.gained, autopilot.rate.seconds = 0, 0
         safeNotify({ Title = "Autopilot", Content = "Rebirth done. Back to farming.", Duration = 5 })
         return
     end
@@ -19852,4 +19878,4 @@ end
 -- ==========================
 afkRelog.startTimer()
 afkRelog.checkAndResumeState()
--- @build 30ae73130d42b563
+-- @build 5b8d84e50e2102db
