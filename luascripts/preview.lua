@@ -1,5 +1,5 @@
 -- @file 00-boot.lua
--- Cow Hub [55cca73] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
+-- Cow Hub [fd84f6e] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
 -- Optimized for high framerates, zero-allocation math, memory safety, and executor stability.
 
 if not game:IsLoaded() then
@@ -141,7 +141,7 @@ do
 end
 
 local Window = Rayfield:CreateWindow({
-    Name = "Cow Hub [55cca73]",
+    Name = "Cow Hub [fd84f6e]",
     Subtitle = "by Gemini & I",
     showIconOnly = true,
     theme = "frost",
@@ -19865,4 +19865,4 @@ end
 -- ==========================
 afkRelog.startTimer()
 afkRelog.checkAndResumeState()
--- @build 9b02fb5c11521f43
+-- @build ba02ac81e9091829
