@@ -1,5 +1,5 @@
 -- @file 00-boot.lua
--- Cow Hub [2e373e0] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
+-- Cow Hub [eb52ed6] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
 -- Optimized for high framerates, zero-allocation math, memory safety, and executor stability.
 
 if not game:IsLoaded() then
@@ -141,7 +141,7 @@ do
 end
 
 local Window = Rayfield:CreateWindow({
-    Name = "Cow Hub [2e373e0]",
+    Name = "Cow Hub [eb52ed6]",
     Subtitle = "by Gemini & I",
     showIconOnly = true,
     theme = "rose",
@@ -678,7 +678,8 @@ function caravan.groundAt(pos)
     params.FilterDescendantsInstances = { resolveCharacter() }
     params.RespectCanCollide = true
     params.IgnoreWater = true
-    if workspace:Raycast(pos + Vector3.new(0, 1, 0), Vector3.new(0, -30, 0), params) then return true end
+    -- 60: the river bed is 45 below a cow afloat at the fishing spots
+    if workspace:Raycast(pos + Vector3.new(0, 1, 0), Vector3.new(0, -60, 0), params) then return true end
     if os.clock() - (caravan.streamAt or 0) > 2 then
         caravan.streamAt = os.clock()
         task.spawn(function() pcall(function() plr:RequestStreamAroundAsync(pos, 5) end) end)

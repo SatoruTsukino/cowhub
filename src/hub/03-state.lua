@@ -100,7 +100,8 @@ function caravan.groundAt(pos)
     params.FilterDescendantsInstances = { resolveCharacter() }
     params.RespectCanCollide = true
     params.IgnoreWater = true
-    if workspace:Raycast(pos + Vector3.new(0, 1, 0), Vector3.new(0, -30, 0), params) then return true end
+    -- 60: the river bed is 45 below a cow afloat at the fishing spots
+    if workspace:Raycast(pos + Vector3.new(0, 1, 0), Vector3.new(0, -60, 0), params) then return true end
     if os.clock() - (caravan.streamAt or 0) > 2 then
         caravan.streamAt = os.clock()
         task.spawn(function() pcall(function() plr:RequestStreamAroundAsync(pos, 5) end) end)
