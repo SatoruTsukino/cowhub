@@ -74,6 +74,8 @@ updated: 2026-11-03T00:00:00Z
 - [ ] Plan 7.6: Daily quests checked on three days
 - [x] Plan 7.7: Faster fishing, no immortal trees
 - [x] Plan 7.8: Faster wood farm
+- [x] Plan 7.9: No rest between two fishing turns
+- [x] Plan 7.10: Graze the nearest ripe grass
 
 ### Phase 8: Maintainability
 **Status:** ✅ Complete

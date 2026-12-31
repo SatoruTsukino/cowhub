@@ -61,6 +61,11 @@ function autopilot.armorOres()
     return ores and not need.MithrilOre
 end
 
+-- Seconds between two cycles. None after a turn that only ran out of time (tally.more): there is more to get right away
+function autopilot.mineRest(why, tally)
+    return why == "cycle done" and tally.more and 0 or 30
+end
+
 function autopilot.mineDue(mats)
     local m, filler = autopilot.mine, autopilot.fillerNow()
     if m.running then return false end
@@ -328,6 +333,7 @@ function autopilot.eatLogs(t, go)
     return w.ateAt > t.fellAt and "mined" or "failed"
 end
 
+-- WOOD TURN BEGIN (scripts/test_autopilot.py runs this block with stubs)
 -- One turn at the trees. Returns false when the whole pass has to end.
 function autopilot.woodSession(go)
     local m = autopilot.mine
@@ -370,7 +376,10 @@ function autopilot.chopTrees(go, wants, status)
         end
         local best = os.clock() - since < w.CYCLE
             and autopilot.bestTree(trees, down and down.pos or getRootPos(root) or Vector3.zero, down and w.NEAR, damage, chew)
-        if not best and not down then return last, nil, tally end
+        if not best and not down then
+            if #trees > 0 then tally.more = 1 end -- only the time ran out
+            return last, nil, tally
+        end
         local t, got, ate = best and table.remove(trees, best), nil, nil
         if t then
             status(t.id)
@@ -389,6 +398,8 @@ function autopilot.chopTrees(go, wants, status)
         if failed >= 4 and not down then return last, "Wood: 4 trees in a row gave nothing", tally end
     end
 end
+
+-- WOOD TURN END
 
 -- ---------- Fishing: every fishing goal shares one session, as each cast can bring any of them ----------
 -- FISHING BEGIN (scripts/test_autopilot.py runs this block with stubs)
@@ -445,6 +456,7 @@ function autopilot.fishingSpot()
     return best, bestPos, bestD, loaded
 end
 
+-- FISHING TURN BEGIN (scripts/test_autopilot.py runs this block with stubs)
 -- Fishes until no fishing goal is left. Returns false when the whole pass has to end.
 function autopilot.fishSession(go)
     local m, f = autopilot.mine, autopilot.fish
@@ -479,7 +491,11 @@ function autopilot.fishSession(go)
     local refused, since = 0, os.clock()
     while true do
         local goals = wanted()
-        if not goals or os.clock() - since > f.CYCLE then return true end
+        if not goals then return true end
+        if os.clock() - since > f.CYCLE then
+            m.tally.more = 1
+            return true
+        end
         if not go() then return false end
         local spot, pos, d = autopilot.fishingSpot()
         m.status = (spot and "fishing for " or "waiting for fish: ") .. goals .. (f.caught and (" · last catch " .. f.caught) or "")
@@ -509,6 +525,8 @@ function autopilot.fishSession(go)
         task.wait(0.1)
     end
 end
+
+-- FISHING TURN END
 
 -- One pass over every resource below its goal, then the cow goes back where it was
 function autopilot.minePass(token)
@@ -587,7 +605,7 @@ function autopilot.minePass(token)
     if interrupted then
         m.cut, m.spent = stage, m.spent + os.clock() - started
     else
-        m.cut, m.raided, m.restAt = nil, false, os.clock() + 30
+        m.cut, m.raided, m.restAt = nil, false, os.clock() + autopilot.mineRest(m.why, m.tally)
     end
     fieldraid.returnedAt = os.clock() -- gives the daily queue its turn before the next raid
     m.running = false

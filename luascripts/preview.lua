@@ -1,5 +1,5 @@
 -- @file 00-boot.lua
--- Cow Hub [fd84f6e] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
+-- Cow Hub [4441566] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
 -- Optimized for high framerates, zero-allocation math, memory safety, and executor stability.
 
 if not game:IsLoaded() then
@@ -141,7 +141,7 @@ do
 end
 
 local Window = Rayfield:CreateWindow({
-    Name = "Cow Hub [fd84f6e]",
+    Name = "Cow Hub [4441566]",
     Subtitle = "by Gemini & I",
     showIconOnly = true,
     theme = "frost",
@@ -5883,6 +5883,62 @@ function farm.nodeValue(node)
     return progress * (node:GetAttribute("Golden") == true and 2 or 1)
 end
 
+-- GRASS PICK BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- Bitten a moment ago: the server's answer isn't in yet
+function farm.grassBitten(node, now)
+    local id = cache.getNodeID(node)
+    local skipUntil = id and chomp.skip[id]
+    return skipUntil ~= nil and now < skipUntil
+end
+
+-- Leave this grass? nil = no, else the seconds to stay away from it
+function farm.grassDone(node, rootPos, now)
+    if not node.Parent or farm.grassBitten(node, now) or (farm.onlyMatureGrass and not farm.isEdible(node)) then return 0 end
+    local pos, age = cache.getNodePosition(node), now - farm.currentNodeStartTime
+    if get2DDistanceSq(rootPos, pos) < 4 then return farm.autoChomp and 1.5 or 10 end -- walked over it without a bite
+    if age > 6 or (farm.collisionDetection and farm.stuckCounter >= 1 and farm.hasWallBetween(rootPos, pos)) then return 15 end
+    return nil
+end
+
+-- The nearest ripe grass in the radius, not behind a wall. Grass ahead of the cow is up to 8 studs cheaper than behind it,
+-- as only the front can bite; Golden (value 2) counts as half as far, half-grown grass as twice as far
+function farm.pickGrass(rootPos, now)
+    local cf = getRootCFrame(root)
+    local lookX, lookZ = cf.LookVector.X, cf.LookVector.Z
+    local best, bestCost = nil, math.huge
+    local inRadius, edible, cooled, walled = 0, 0, 0, 0
+    -- Vertical slack: the farm radius is 2D, the spatial query is a sphere
+    for _, node in ipairs(cache.grassNear(farm.anchorPos, farm.radius + 30)) do
+        local pos = node.Parent and cache.getNodeID(node) and cache.getNodePosition(node)
+        if pos and get2DDistanceSq(farm.anchorPos, pos) <= farm.radiusSq then
+            inRadius += 1
+            if not farm.onlyMatureGrass or farm.isEdible(node) then
+                edible += 1
+                if now < (cache.nodeBlacklist[node] or 0) or farm.grassBitten(node, now) then
+                    cooled += 1
+                else
+                    local dist = math.sqrt(get2DDistanceSq(rootPos, pos))
+                    local ahead = dist > 0.1 and ((pos.X - rootPos.X) * lookX + (pos.Z - rootPos.Z) * lookZ) / dist or 1
+                    local cost = (dist + 4 * (1 - ahead)) / math.max(farm.nodeValue(node), 0.05)
+                    if cost < bestCost then
+                        if farm.collisionDetection and farm.hasWallBetween(rootPos, pos) then
+                            walled += 1
+                        else
+                            best, bestCost = node, cost
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if chomp.debug and now - (chomp.lastPickLog or 0) >= 1 then
+        chomp.lastPickLog = now
+        chomp.log("pick", { inRadius = inRadius, edible = edible, cooled = cooled, walled = walled, chosen = best and cache.getNodeID(best) or nil, dist = best and math.sqrt(get2DDistanceSq(rootPos, cache.getNodePosition(best))) or nil, x = rootPos.X, z = rootPos.Z })
+    end
+    return best
+end
+-- GRASS PICK END
+
 function farm.processMovement(dt, now, rootPos)
     farm.patternTimer = farm.patternTimer + (dt * farm.patternSpeed)
 
@@ -5957,116 +6013,23 @@ function farm.processMovement(dt, now, rootPos)
         farm.currentTargetNode = nil
         farm.currentNodeStartTime = 0
     elseif farm.pattern == "Guided Zigzag (Nodes)" then
-        local ghostX = math.sin(farm.patternTimer * 1.3) * farm.radius
-        local ghostZ = math.cos(farm.patternTimer * 1.9) * farm.radius
-        local ghostPos = farm.anchorPos + Vector3.new(ghostX, 0, ghostZ)
-
-        local needNewNode = false
-        if not farm.currentTargetNode or not farm.currentTargetNode.Parent then
-            if now - farm.lastNodeSearchTime >= 0.25 then
-                needNewNode = true
-            end
-        else
-            local tPos = cache.getNodePosition(farm.currentTargetNode)
-            local distSq = get2DDistanceSq(rootPos, tPos)
-            if distSq < 16 then
-                if farm.autoChomp and (now - farm.lastRaycastChompTime >= chomp.getInterval()) then
-                    farm.processGrassChomp(now, rootPos)
-                end
-                if not farm.currentTargetNode or (farm.currentNodeStartTime > 0 and (now - farm.currentNodeStartTime > 2.0)) then
-                    needNewNode = true
-                end
-            elseif farm.onlyMatureGrass then
-                if not farm.isEdible(farm.currentTargetNode) then
-                    cache.nodeBlacklist[farm.currentTargetNode] = now + 5
-                    farm.currentTargetNode = nil
-                    farm.currentNodeStartTime = 0
-                    needNewNode = true
-                end
-            elseif farm.currentNodeStartTime > 0 and (now - farm.currentNodeStartTime > 4.5) then
-                -- Timeout: couldn't reach node within 4.5 seconds
-                cache.nodeBlacklist[farm.currentTargetNode] = now + 15
-                farm.currentTargetNode = nil
-                farm.currentNodeStartTime = 0
-                needNewNode = true
-            elseif farm.collisionDetection and farm.stuckCounter >= 1 and farm.hasWallBetween(rootPos, tPos) then
-                -- Impassable wall blocking the target node while stalled
-                cache.nodeBlacklist[farm.currentTargetNode] = now + 15
-                farm.currentTargetNode = nil
-                farm.currentNodeStartTime = 0
-                needNewNode = true
+        local target = farm.currentTargetNode
+        if target then
+            local done = farm.grassDone(target, rootPos, now)
+            if done then
+                if done > 0 then cache.nodeBlacklist[target] = now + done end
+                target, farm.currentTargetNode, farm.currentNodeStartTime = nil, nil, 0
+                farm.lastNodeSearchTime = 0
             end
         end
 
-        if needNewNode then
+        if not target and now - farm.lastNodeSearchTime >= 0.25 then
             farm.lastNodeSearchTime = now
-            local nearestDistSq = math.huge
-            local nearestNode = nil
-            local fallbackNode = nil
-            local fallbackDistSq = math.huge
-            -- Vertical slack: the farm radius is 2D, the spatial query is a sphere
-            local grassNodes = cache.grassNear(farm.anchorPos, farm.radius + 30)
-            local inRadius, edible, cooled, walled = 0, 0, 0, 0
-
-            for _, node in ipairs(grassNodes) do
-                if node.Parent then
-                    local nodePos = cache.getNodePosition(node)
-                    if get2DDistanceSq(farm.anchorPos, nodePos) <= farm.radiusSq then
-                        inRadius += 1
-                        if not farm.onlyMatureGrass or farm.isEdible(node) then
-                            edible += 1
-                            local nodeId = cache.getNodeID(node)
-                            if nodeId then
-                                -- Prefer Golden / fully grown grass: value 2 counts as half the distance
-                                local value = math.max(farm.nodeValue(node), 0.05)
-                                local distFromGhostSq = get2DDistanceSq(ghostPos, nodePos) / (value * value)
-                                local blacklistedAt = cache.nodeBlacklist[node]
-                                if blacklistedAt and now - blacklistedAt <= 10 then
-                                    cooled += 1
-                                else
-                                    if distFromGhostSq < fallbackDistSq then
-                                        fallbackDistSq = distFromGhostSq
-                                        fallbackNode = node
-                                    end
-
-                                    if distFromGhostSq < nearestDistSq then
-                                        local isBlocked = false
-                                        if farm.collisionDetection then
-                                            isBlocked = farm.hasWallBetween(rootPos, nodePos)
-                                        end
-
-                                        if isBlocked then
-                                            walled += 1
-                                        else
-                                            nearestDistSq = distFromGhostSq
-                                            nearestNode = node
-                                        end
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-
-            local chosenNode = nearestNode or (not farm.collisionDetection and fallbackNode)
-            if chomp.debug then
-                if now - (chomp.lastPickLog or 0) >= 1 then
-                    chomp.lastPickLog = now
-                    chomp.log("pick", { inRadius = inRadius, edible = edible, cooled = cooled, walled = walled, chosen = chosenNode and cache.getNodeID(chosenNode) or nil, dist = chosenNode and math.sqrt(get2DDistanceSq(rootPos, cache.getNodePosition(chosenNode))) or nil, x = rootPos.X, z = rootPos.Z })
-                end
-            end
-            if chosenNode then
-                farm.currentTargetNode = chosenNode
-                farm.currentNodeStartTime = now
-                cache.nodeBlacklist[chosenNode] = now
-                farm.lastNodeSearchTime = 0
-            else
-                farm.currentTargetNode = nil
-                farm.currentNodeStartTime = 0
-                if not farm.nextRandomPos or get2DDistanceSq(rootPos, farm.nextRandomPos) < 25 then
-                    farm.nextRandomPos = farm.pickWanderPos(rootPos)
-                end
+            target = farm.pickGrass(rootPos, now)
+            farm.currentTargetNode = target
+            farm.currentNodeStartTime = target and now or 0
+            if not target and (not farm.nextRandomPos or get2DDistanceSq(rootPos, farm.nextRandomPos) < 25) then
+                farm.nextRandomPos = farm.pickWanderPos(rootPos)
             end
         end
 
@@ -18090,6 +18053,11 @@ function autopilot.armorOres()
     return ores and not need.MithrilOre
 end
 
+-- Seconds between two cycles. None after a turn that only ran out of time (tally.more): there is more to get right away
+function autopilot.mineRest(why, tally)
+    return why == "cycle done" and tally.more and 0 or 30
+end
+
 function autopilot.mineDue(mats)
     local m, filler = autopilot.mine, autopilot.fillerNow()
     if m.running then return false end
@@ -18357,6 +18325,7 @@ function autopilot.eatLogs(t, go)
     return w.ateAt > t.fellAt and "mined" or "failed"
 end
 
+-- WOOD TURN BEGIN (scripts/test_autopilot.py runs this block with stubs)
 -- One turn at the trees. Returns false when the whole pass has to end.
 function autopilot.woodSession(go)
     local m = autopilot.mine
@@ -18399,7 +18368,10 @@ function autopilot.chopTrees(go, wants, status)
         end
         local best = os.clock() - since < w.CYCLE
             and autopilot.bestTree(trees, down and down.pos or getRootPos(root) or Vector3.zero, down and w.NEAR, damage, chew)
-        if not best and not down then return last, nil, tally end
+        if not best and not down then
+            if #trees > 0 then tally.more = 1 end -- only the time ran out
+            return last, nil, tally
+        end
         local t, got, ate = best and table.remove(trees, best), nil, nil
         if t then
             status(t.id)
@@ -18418,6 +18390,8 @@ function autopilot.chopTrees(go, wants, status)
         if failed >= 4 and not down then return last, "Wood: 4 trees in a row gave nothing", tally end
     end
 end
+
+-- WOOD TURN END
 
 -- ---------- Fishing: every fishing goal shares one session, as each cast can bring any of them ----------
 -- FISHING BEGIN (scripts/test_autopilot.py runs this block with stubs)
@@ -18474,6 +18448,7 @@ function autopilot.fishingSpot()
     return best, bestPos, bestD, loaded
 end
 
+-- FISHING TURN BEGIN (scripts/test_autopilot.py runs this block with stubs)
 -- Fishes until no fishing goal is left. Returns false when the whole pass has to end.
 function autopilot.fishSession(go)
     local m, f = autopilot.mine, autopilot.fish
@@ -18508,7 +18483,11 @@ function autopilot.fishSession(go)
     local refused, since = 0, os.clock()
     while true do
         local goals = wanted()
-        if not goals or os.clock() - since > f.CYCLE then return true end
+        if not goals then return true end
+        if os.clock() - since > f.CYCLE then
+            m.tally.more = 1
+            return true
+        end
         if not go() then return false end
         local spot, pos, d = autopilot.fishingSpot()
         m.status = (spot and "fishing for " or "waiting for fish: ") .. goals .. (f.caught and (" · last catch " .. f.caught) or "")
@@ -18538,6 +18517,8 @@ function autopilot.fishSession(go)
         task.wait(0.1)
     end
 end
+
+-- FISHING TURN END
 
 -- One pass over every resource below its goal, then the cow goes back where it was
 function autopilot.minePass(token)
@@ -18616,7 +18597,7 @@ function autopilot.minePass(token)
     if interrupted then
         m.cut, m.spent = stage, m.spent + os.clock() - started
     else
-        m.cut, m.raided, m.restAt = nil, false, os.clock() + 30
+        m.cut, m.raided, m.restAt = nil, false, os.clock() + autopilot.mineRest(m.why, m.tally)
     end
     fieldraid.returnedAt = os.clock() -- gives the daily queue its turn before the next raid
     m.running = false
@@ -19865,4 +19846,4 @@ end
 -- ==========================
 afkRelog.startTimer()
 afkRelog.checkAndResumeState()
--- @build ba02ac81e9091829
+-- @build 82909cc0b6f22f1e

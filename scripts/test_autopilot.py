@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the WOOD, FISHING, AUTOPILOT MATH, MINE, GEAR, LOCK and SETTINGS blocks, the CARAVAN ROAD and LAND blocks, and the RAFT HOME,
+"""Runs the WOOD, FISHING, WOOD TURN, FISHING TURN, GRASS PICK, AUTOPILOT MATH, MINE, GEAR, LOCK and SETTINGS blocks, the CARAVAN ROAD and LAND blocks, and the RAFT HOME,
 RAFT DOCK, PROMPT DISMISS, GROUND RECOVERY and DAILIES QUEST blocks of the hub (src/hub) under the luau CLI.
 
 Usage: python3 scripts/test_autopilot.py
@@ -95,6 +95,9 @@ m.cut = nil
 autopilot.filler, m.raided = autopilot.FARMS, false
 assert(autopilot.mineDue(mats), "no raids: neither Mithril nor a raid to wait for")
 m.restAt = os.clock() + 30 assert(not autopilot.mineDue(mats), "a short rest between two cycles") m.restAt = -math.huge
+assert(autopilot.mineRest("cycle done", { more = 1 }) == 0, "only out of time: straight on")
+assert(autopilot.mineRest("cycle done", {}) == 30, "nothing left to get: rest")
+assert(autopilot.mineRest("low hearts", { more = 1 }) == 30, "stopped for a reason: rest")
 autopilot.filler, m.raided = "Field Raid", true
 m.mithrilAt, m.running = -math.huge, true
 assert(not autopilot.mineDue(mats), "one pass at a time")
@@ -757,6 +760,98 @@ print("wood ok")
 """
 
 
+TURN_CHECKS = """
+local clock, spots, refuse, felled = 0, 1, false, 0
+local os = { clock = function() return clock end }
+local task = { wait = function(t) clock += t end }
+local Vector3 = { zero = 0, new = function() return 0 end }
+local CFrame = { new = function() end, lookAt = function() end }
+local workspace = { GetServerTimeNow = os.clock }
+local plr = { GetAttribute = function() return nil end }
+local root, getRootPos = nil, function() end
+local cosmetics = { getProfile = function() return { FishermanQuestCompleted = true, Materials = {} } end }
+local luckyCrates = { count = function() return 0 end }
+local caravan = { land = function() return true end, teleport = function() end, blocked = function() end }
+local cowGame, require = { Shared = {} }, function() return { TreeDamage = function() return 117 end, Power = function() return 1 end } end
+local need, go = {}, function() return true end
+local autopilot = {
+    mine = { tally = {}, RESOURCES = { { id = "Stone", label = "Stone", kind = "fish" }, { id = "OakWood", label = "Oak", kind = "wood" } } },
+    fish = { DOCK = 0, RANGE = 16, CYCLE = 135, MAX_REFUSED = 8, readyAt = 0 },
+    wood = { CYCLE = 180, NEAR = 100 },
+    mineNeeds = function(id) return need[id] end,
+    fishReady = function() return true end,
+    fishingSpot = function() return spots > 0 and {} or nil, 0, 0, spots end,
+    waitFor = function() clock += 4 end,
+    bestTree = function(trees) return #trees > 0 and #trees or nil end,
+    fellTree = function() clock += 5 felled += 1 return "felled" end,
+    eatLogs = function() return "mined" end,
+}
+local m, f = autopilot.mine, autopilot.fish
+local dailies = { fire = function() f.phase, f.code = refuse and "Denied" or "Result", refuse and "TooFar" or nil end }
+--TURNS
+need.Stone = true
+assert(autopilot.fishSession(go) and clock > 135 and m.tally.more, "fishing ran out of time: more to get")
+m.tally, refuse = {}, true
+assert(autopilot.fishSession(go) and not m.tally.more and m.note, "casts refused: rest")
+m.tally, refuse, spots = {}, false, 0
+assert(autopilot.fishSession(go) and not m.tally.more, "no spots: rest")
+m.tally, need = {}, {}
+assert(autopilot.fishSession(go) and not m.tally.more, "goal reached: rest")
+need.OakWood = true
+local function trees(n)
+    autopilot.woodTrees = function()
+        local list = {}
+        for i = 1, n do list[i] = { id = "OakWood", pos = 0, model = { Parent = true, GetAttribute = function() end } } end
+        return list
+    end
+end
+trees(100)
+assert(autopilot.woodSession(go) and m.tally.more and felled < 100, "wood ran out of time: more to get")
+m.tally, felled = {}, 0 trees(3)
+assert(autopilot.woodSession(go) and not m.tally.more and felled == 3 and m.tally.mined == 3, "every tree cut: rest")
+print("turns ok")
+"""
+
+
+GRASS_CHECKS = """
+local V = function(x, z) return { X = x, Y = 0, Z = z } end
+local function get2DDistanceSq(a, b) return (a.X - b.X) ^ 2 + (a.Z - b.Z) ^ 2 end
+local root, getRootCFrame = nil, function() return { LookVector = V(1, 0) } end
+local walls, grass = {}, {}
+local chomp = { skip = {} }
+local cache = { nodeBlacklist = {}, getNodeID = function(n) return n.id end, getNodePosition = function(n) return n.pos end,
+    grassNear = function() return grass end }
+local farm = { anchorPos = V(0, 0), radius = 75, radiusSq = 5625, onlyMatureGrass = true, autoChomp = true, collisionDetection = true,
+    stuckCounter = 0, currentNodeStartTime = 100,
+    isEdible = function(n) return n.value > 0.3 end, nodeValue = function(n) return n.value end,
+    hasWallBetween = function(_, pos) return walls[pos] == true end }
+--GRASS
+local function G(id, x, z, value) local n = { id = id, pos = V(x, z), value = value or 1, Parent = true } table.insert(grass, n) return n end
+local function pick() local n = farm.pickGrass(V(0, 0), 100) return n and n.id end
+assert(pick() == nil, "no grass")
+local far, near = G("far", 60, 0), G("near", 10, 0)
+assert(pick() == "near", "the nearest")
+local behind = G("behind", -8, 0) assert(pick() == "near", "ahead before a little nearer behind")
+local close = G("close", -1, 0) assert(pick() == "close", "but not at any price") close.Parent = nil
+near.value = 0.2 assert(pick() == "behind", "not ripe yet") near.value = 1
+far.value = 2 far.pos = V(18, 0) assert(pick() == "far", "Golden counts as half as far") far.pos = V(80, 0)
+near.pos = V(10, 1) walls[near.pos] = true assert(pick() == "behind", "not through a wall") walls = {}
+chomp.skip.near = 101 assert(pick() == "behind", "just bitten") chomp.skip.near = nil
+cache.nodeBlacklist[near] = 101 assert(pick() == "behind", "given up a moment ago")
+cache.nodeBlacklist[near] = 99 assert(pick() == "near", "tried again later")
+behind.Parent, near.Parent = nil, nil assert(pick() == nil, "outside the radius")
+near.Parent = true
+local at = function(x) return farm.grassDone(near, V(x, 1), 101) end
+assert(at(0) == nil and at(9) == 1.5, "on the way, then reached")
+farm.autoChomp = false assert(at(9) == 10, "not biting: on to other grass") farm.autoChomp = true
+chomp.skip.near = 102 assert(at(0) == 0, "bitten: on to the next") chomp.skip.near = nil
+near.value = 0.1 assert(at(0) == 0, "somebody else ate it") near.value = 1
+farm.stuckCounter = 1 walls[near.pos] = true assert(at(0) == 15, "stuck at a wall") walls, farm.stuckCounter = {}, 0
+farm.currentNodeStartTime = 94 assert(at(0) == 15, "not reached in time")
+print("grass ok")
+"""
+
+
 def block(text, name):
     begin, end = f"-- {name} BEGIN", f"-- {name} END"
     if text.count(begin) != 1 or text.count(end) != 1:
@@ -770,6 +865,8 @@ def main():
             "mine": MINE_STUB + block(text, "AUTOPILOT MINE") + MINE_CHECKS,
             "wood": WOOD_CHECKS.replace("--WOOD", block(text, "WOOD")),
             "fishing": FISHING_CHECKS.replace("--FISHING", block(text, "FISHING")),
+            "turns": TURN_CHECKS.replace("--TURNS", block(text, "WOOD TURN") + "\n" + block(text, "FISHING TURN")),
+            "grass": GRASS_CHECKS.replace("--GRASS", block(text, "GRASS PICK")),
             "road": ROAD_STUB + block(text, "CARAVAN ROAD") + ROAD_CHECKS,
             "land": LAND_CHECKS.replace("--LAND", block(text, "CARAVAN LAND")),
             "home": HOME_CHECKS.replace("--HOME", block(text, "RAFT HOME")),

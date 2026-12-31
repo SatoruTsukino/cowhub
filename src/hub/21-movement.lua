@@ -284,6 +284,62 @@ function farm.nodeValue(node)
     return progress * (node:GetAttribute("Golden") == true and 2 or 1)
 end
 
+-- GRASS PICK BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- Bitten a moment ago: the server's answer isn't in yet
+function farm.grassBitten(node, now)
+    local id = cache.getNodeID(node)
+    local skipUntil = id and chomp.skip[id]
+    return skipUntil ~= nil and now < skipUntil
+end
+
+-- Leave this grass? nil = no, else the seconds to stay away from it
+function farm.grassDone(node, rootPos, now)
+    if not node.Parent or farm.grassBitten(node, now) or (farm.onlyMatureGrass and not farm.isEdible(node)) then return 0 end
+    local pos, age = cache.getNodePosition(node), now - farm.currentNodeStartTime
+    if get2DDistanceSq(rootPos, pos) < 4 then return farm.autoChomp and 1.5 or 10 end -- walked over it without a bite
+    if age > 6 or (farm.collisionDetection and farm.stuckCounter >= 1 and farm.hasWallBetween(rootPos, pos)) then return 15 end
+    return nil
+end
+
+-- The nearest ripe grass in the radius, not behind a wall. Grass ahead of the cow is up to 8 studs cheaper than behind it,
+-- as only the front can bite; Golden (value 2) counts as half as far, half-grown grass as twice as far
+function farm.pickGrass(rootPos, now)
+    local cf = getRootCFrame(root)
+    local lookX, lookZ = cf.LookVector.X, cf.LookVector.Z
+    local best, bestCost = nil, math.huge
+    local inRadius, edible, cooled, walled = 0, 0, 0, 0
+    -- Vertical slack: the farm radius is 2D, the spatial query is a sphere
+    for _, node in ipairs(cache.grassNear(farm.anchorPos, farm.radius + 30)) do
+        local pos = node.Parent and cache.getNodeID(node) and cache.getNodePosition(node)
+        if pos and get2DDistanceSq(farm.anchorPos, pos) <= farm.radiusSq then
+            inRadius += 1
+            if not farm.onlyMatureGrass or farm.isEdible(node) then
+                edible += 1
+                if now < (cache.nodeBlacklist[node] or 0) or farm.grassBitten(node, now) then
+                    cooled += 1
+                else
+                    local dist = math.sqrt(get2DDistanceSq(rootPos, pos))
+                    local ahead = dist > 0.1 and ((pos.X - rootPos.X) * lookX + (pos.Z - rootPos.Z) * lookZ) / dist or 1
+                    local cost = (dist + 4 * (1 - ahead)) / math.max(farm.nodeValue(node), 0.05)
+                    if cost < bestCost then
+                        if farm.collisionDetection and farm.hasWallBetween(rootPos, pos) then
+                            walled += 1
+                        else
+                            best, bestCost = node, cost
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if chomp.debug and now - (chomp.lastPickLog or 0) >= 1 then
+        chomp.lastPickLog = now
+        chomp.log("pick", { inRadius = inRadius, edible = edible, cooled = cooled, walled = walled, chosen = best and cache.getNodeID(best) or nil, dist = best and math.sqrt(get2DDistanceSq(rootPos, cache.getNodePosition(best))) or nil, x = rootPos.X, z = rootPos.Z })
+    end
+    return best
+end
+-- GRASS PICK END
+
 function farm.processMovement(dt, now, rootPos)
     farm.patternTimer = farm.patternTimer + (dt * farm.patternSpeed)
 
@@ -358,116 +414,23 @@ function farm.processMovement(dt, now, rootPos)
         farm.currentTargetNode = nil
         farm.currentNodeStartTime = 0
     elseif farm.pattern == "Guided Zigzag (Nodes)" then
-        local ghostX = math.sin(farm.patternTimer * 1.3) * farm.radius
-        local ghostZ = math.cos(farm.patternTimer * 1.9) * farm.radius
-        local ghostPos = farm.anchorPos + Vector3.new(ghostX, 0, ghostZ)
-
-        local needNewNode = false
-        if not farm.currentTargetNode or not farm.currentTargetNode.Parent then
-            if now - farm.lastNodeSearchTime >= 0.25 then
-                needNewNode = true
-            end
-        else
-            local tPos = cache.getNodePosition(farm.currentTargetNode)
-            local distSq = get2DDistanceSq(rootPos, tPos)
-            if distSq < 16 then
-                if farm.autoChomp and (now - farm.lastRaycastChompTime >= chomp.getInterval()) then
-                    farm.processGrassChomp(now, rootPos)
-                end
-                if not farm.currentTargetNode or (farm.currentNodeStartTime > 0 and (now - farm.currentNodeStartTime > 2.0)) then
-                    needNewNode = true
-                end
-            elseif farm.onlyMatureGrass then
-                if not farm.isEdible(farm.currentTargetNode) then
-                    cache.nodeBlacklist[farm.currentTargetNode] = now + 5
-                    farm.currentTargetNode = nil
-                    farm.currentNodeStartTime = 0
-                    needNewNode = true
-                end
-            elseif farm.currentNodeStartTime > 0 and (now - farm.currentNodeStartTime > 4.5) then
-                -- Timeout: couldn't reach node within 4.5 seconds
-                cache.nodeBlacklist[farm.currentTargetNode] = now + 15
-                farm.currentTargetNode = nil
-                farm.currentNodeStartTime = 0
-                needNewNode = true
-            elseif farm.collisionDetection and farm.stuckCounter >= 1 and farm.hasWallBetween(rootPos, tPos) then
-                -- Impassable wall blocking the target node while stalled
-                cache.nodeBlacklist[farm.currentTargetNode] = now + 15
-                farm.currentTargetNode = nil
-                farm.currentNodeStartTime = 0
-                needNewNode = true
+        local target = farm.currentTargetNode
+        if target then
+            local done = farm.grassDone(target, rootPos, now)
+            if done then
+                if done > 0 then cache.nodeBlacklist[target] = now + done end
+                target, farm.currentTargetNode, farm.currentNodeStartTime = nil, nil, 0
+                farm.lastNodeSearchTime = 0
             end
         end
 
-        if needNewNode then
+        if not target and now - farm.lastNodeSearchTime >= 0.25 then
             farm.lastNodeSearchTime = now
-            local nearestDistSq = math.huge
-            local nearestNode = nil
-            local fallbackNode = nil
-            local fallbackDistSq = math.huge
-            -- Vertical slack: the farm radius is 2D, the spatial query is a sphere
-            local grassNodes = cache.grassNear(farm.anchorPos, farm.radius + 30)
-            local inRadius, edible, cooled, walled = 0, 0, 0, 0
-
-            for _, node in ipairs(grassNodes) do
-                if node.Parent then
-                    local nodePos = cache.getNodePosition(node)
-                    if get2DDistanceSq(farm.anchorPos, nodePos) <= farm.radiusSq then
-                        inRadius += 1
-                        if not farm.onlyMatureGrass or farm.isEdible(node) then
-                            edible += 1
-                            local nodeId = cache.getNodeID(node)
-                            if nodeId then
-                                -- Prefer Golden / fully grown grass: value 2 counts as half the distance
-                                local value = math.max(farm.nodeValue(node), 0.05)
-                                local distFromGhostSq = get2DDistanceSq(ghostPos, nodePos) / (value * value)
-                                local blacklistedAt = cache.nodeBlacklist[node]
-                                if blacklistedAt and now - blacklistedAt <= 10 then
-                                    cooled += 1
-                                else
-                                    if distFromGhostSq < fallbackDistSq then
-                                        fallbackDistSq = distFromGhostSq
-                                        fallbackNode = node
-                                    end
-
-                                    if distFromGhostSq < nearestDistSq then
-                                        local isBlocked = false
-                                        if farm.collisionDetection then
-                                            isBlocked = farm.hasWallBetween(rootPos, nodePos)
-                                        end
-
-                                        if isBlocked then
-                                            walled += 1
-                                        else
-                                            nearestDistSq = distFromGhostSq
-                                            nearestNode = node
-                                        end
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-
-            local chosenNode = nearestNode or (not farm.collisionDetection and fallbackNode)
-            if chomp.debug then
-                if now - (chomp.lastPickLog or 0) >= 1 then
-                    chomp.lastPickLog = now
-                    chomp.log("pick", { inRadius = inRadius, edible = edible, cooled = cooled, walled = walled, chosen = chosenNode and cache.getNodeID(chosenNode) or nil, dist = chosenNode and math.sqrt(get2DDistanceSq(rootPos, cache.getNodePosition(chosenNode))) or nil, x = rootPos.X, z = rootPos.Z })
-                end
-            end
-            if chosenNode then
-                farm.currentTargetNode = chosenNode
-                farm.currentNodeStartTime = now
-                cache.nodeBlacklist[chosenNode] = now
-                farm.lastNodeSearchTime = 0
-            else
-                farm.currentTargetNode = nil
-                farm.currentNodeStartTime = 0
-                if not farm.nextRandomPos or get2DDistanceSq(rootPos, farm.nextRandomPos) < 25 then
-                    farm.nextRandomPos = farm.pickWanderPos(rootPos)
-                end
+            target = farm.pickGrass(rootPos, now)
+            farm.currentTargetNode = target
+            farm.currentNodeStartTime = target and now or 0
+            if not target and (not farm.nextRandomPos or get2DDistanceSq(rootPos, farm.nextRandomPos) < 25) then
+                farm.nextRandomPos = farm.pickWanderPos(rootPos)
             end
         end
 
