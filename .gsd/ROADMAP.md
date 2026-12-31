@@ -73,6 +73,7 @@ updated: 2026-11-03T00:00:00Z
 - [ ] Plan 7.5: Unattended rafting, daily queue at the new day (five voyages in a row passed on 2026-12-29; new-day start pending)
 - [ ] Plan 7.6: Daily quests checked on three days
 - [x] Plan 7.7: Faster fishing, no immortal trees
+- [x] Plan 7.8: Faster wood farm
 
 ### Phase 8: Maintainability
 **Status:** ✅ Complete

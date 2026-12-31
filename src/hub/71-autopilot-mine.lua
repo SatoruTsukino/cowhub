@@ -180,8 +180,28 @@ end
 autopilot.wood = {
     STAND = 6,           -- studs from the middle of the trunk; a kick reaches about 9 from its bark
     CYCLE = 180,         -- one turn at the trees per resource cycle
-    kickId = 0,
+    NEAR = 100,          -- the next tree is kicked down while the last one falls, if it is this close to it
+    DROP = 2.7,          -- the logs are there 2.1 s after the tree starts to fall, all at once (KickCombat.FallSeconds)
+    kickId = 0, nextBite = 0, ateAt = 0,
 }
+
+-- WOOD BEGIN (scripts/test_autopilot.py runs this block with stubs)
+
+-- Index of the tree that gives the most logs per second from `at`; with `near`, only trees that close.
+-- damage = one kick, chew = seconds per log
+function autopilot.bestTree(trees, at, near, damage, chew)
+    local best, bestRate = nil, 0
+    for i, t in ipairs(trees) do
+        local d = (t.pos - at).Magnitude
+        if not near or d <= near then
+            -- 1.35 s per kick. A second per 100 studs: far-off places have to stream in
+            local rate = t.logs / (math.ceil(t.hp / math.max(damage, 1)) * 1.35 + t.logs * chew + d / 100)
+            if rate > bestRate then best, bestRate = i, rate end
+        end
+    end
+    return best
+end
+-- WOOD END
 
 -- Every standing tree that gives a wanted wood. Trees on players' plots and those that never fall are left alone.
 function autopilot.woodTrees(wants)
@@ -196,8 +216,10 @@ function autopilot.woodTrees(wants)
                 local id = combat.WoodBySpecies[species]
                 if id and wants(id) then
                     if hind >= combat.TreeRequiredLevel(species) then
-                        local base = m:GetAttribute("BasePosition")
-                        table.insert(list, { model = m, id = id, pos = typeof(base) == "Vector3" and base or m:GetPivot().Position })
+                        -- Not the BasePosition attribute: 24 trees of the Fisherman's forest carry another tree's
+                        table.insert(list, { model = m, id = id, pos = m:GetPivot().Position,
+                            -- Unknown until the first kick on some trees
+                            logs = tonumber(m:GetAttribute("CowTreeWoodPieces")) or 4, hp = tonumber(m:GetAttribute("CowTreeHealth")) or 300 })
                     else
                         weak = id
                     end
@@ -215,18 +237,23 @@ function autopilot.fightOff()
     return at and farm.processMobAura(os.clock(), at) or false
 end
 
--- One tree. Returns "mined", "failed" or "stop"
-function autopilot.chopTree(t, go)
+-- Kicks one tree down. Returns "felled", "failed" or "stop"
+function autopilot.fellTree(t, go)
     local w, tree = autopilot.wood, t.model
     local away = ((getRootPos(root) or t.pos) - t.pos) * Vector3.new(1, 0, 1)
     away = away.Magnitude > 1 and away.Unit or Vector3.xAxis
-    local spot = t.pos + away * w.STAND + Vector3.new(0, 3.5, 0)
-    local stand = CFrame.lookAt(spot, Vector3.new(t.pos.X, spot.Y, t.pos.Z))
-    if not caravan.land(stand, 15) then return go() and "failed" or "stop" end
+    local spot, stand
+    local function land()
+        spot = t.pos + away * w.STAND + Vector3.new(0, 3.5, 0)
+        stand = CFrame.lookAt(spot, Vector3.new(t.pos.X, spot.Y, t.pos.Z))
+        return caravan.land(stand, 15)
+    end
+    if not land() then return go() and "failed" or "stop" end
     local t0, fought = os.clock(), false
+    local movedAt, health, misses = t0, tree:GetAttribute("CowTreeHealth"), 0
     while tree.Parent and tree:GetAttribute("CowTreeFelled") ~= true do
         if not go() then return "stop" end
-        if os.clock() - t0 > 30 then return "failed" end
+        if os.clock() - t0 > 20 then return "failed" end
         if autopilot.fightOff() then
             fought = true
             task.wait(0.1)
@@ -234,12 +261,22 @@ function autopilot.chopTree(t, go)
         elseif fought then -- the fight turned the cow away from the tree
             fought = false
             caravan.teleport(stand)
+            movedAt = os.clock()
         end
         local trunk, r, now = tree:FindFirstChild("Trunk"), caravan.root(), os.clock()
         if trunk and trunk:IsA("BasePart") and r then
             if caravan.flatDist(r.Position, spot) > 4 then
                 caravan.teleport(stand)
-            elseif caravan.grounded() and caravan.kickReady(now) then
+                movedAt = now
+            elseif now - movedAt >= 0.2 and caravan.grounded() and caravan.kickReady(now) then -- a kick sent on arrival misses
+                local left = tree:GetAttribute("CowTreeHealth")
+                misses, health = left == health and misses + 1 or 1, left
+                if misses > 2 then -- two kicks without damage: something is in the way, try the next side
+                    misses, away = 0, Vector3.new(-away.Z, 0, away.X)
+                    if not land() then return go() and "failed" or "stop" end
+                    movedAt = os.clock()
+                    continue
+                end
                 caravan.lastKick = now
                 w.kickId += 1
                 caravan.fire("KickRequest", { Position = trunk:GetClosestPointOnSurface(r.Position), RequestId = w.kickId, Target = tree })
@@ -247,38 +284,51 @@ function autopilot.chopTree(t, go)
         end
         task.wait(0.1)
     end
-    -- The logs drop about two seconds after the tree starts to fall
-    local last, tried, eaten = os.clock(), {}, 0
-    t0 = last
-    while os.clock() - last < 4 and os.clock() - t0 < 30 do
+    t.fellAt = os.clock()
+    return "felled"
+end
+
+-- Eats the logs around a felled tree until none is left. Returns "mined", "failed" or "stop"
+function autopilot.eatLogs(t, go)
+    local w, tried, t0, last, movedAt = autopilot.wood, {}, os.clock(), 0, 0
+    local chew = (tonumber(plr:GetAttribute("ChewCooldown")) or 0.7) + 0.02
+    while os.clock() - t0 < 30 do
         if not go() then return "stop" end
         if autopilot.fightOff() then
             last = os.clock()
             task.wait(0.1)
             continue
         end
-        local r, log, logD = caravan.root(), nil, 45
+        -- The nearest to the cow: the next tree's logs can lie among them
+        local r, now, log, logD = caravan.root(), os.clock(), nil, math.huge
         for _, part in ipairs(game:GetService("CollectionService"):GetTagged("CowWoodTarget")) do
             if part:IsA("BasePart") and part:IsDescendantOf(workspace) and part:GetAttribute("Available") ~= false
-                and (tried[part] or 0) < 12 and caravan.flatDist(part.Position, t.pos) < logD then
-                log, logD = part, caravan.flatDist(part.Position, t.pos)
+                and r and (tried[part] or 0) < 6 and caravan.flatDist(part.Position, t.pos) < 45 then
+                local d = caravan.flatDist(part.Position, r.Position)
+                if d < logD then log, logD = part, d end
             end
         end
-        if log and r then
-            last = os.clock()
-            if not tried[log] then eaten += 1 end
-            tried[log] = (tried[log] or 0) + 1
-            if (r.Position - log.Position).Magnitude > 5 then caravan.teleport(CFrame.new(log.Position + Vector3.new(0, 2.5, 0))) end
-            chompEvent:FireServer(log:GetAttribute("NodeId"))
-            task.wait(0.25)
-        else
-            task.wait(0.1)
+        if log then
+            last = now
+            if (r.Position - log.Position).Magnitude > 5 then
+                caravan.teleport(CFrame.new(log.Position + Vector3.new(0, 2.5, 0)))
+                movedAt = now
+            elseif now >= w.nextBite and now - movedAt >= 0.1 then -- the server has to see the cow at the log first
+                tried[log] = (tried[log] or 0) + 1
+                w.nextBite = now + chew
+                chompEvent:FireServer(log:GetAttribute("NodeId"))
+                while log:IsDescendantOf(workspace) and os.clock() < w.nextBite do task.wait() end
+                if not log:IsDescendantOf(workspace) then w.ateAt = os.clock() end
+            end
+        elseif now > t.fellAt + w.DROP and now - last > 0.3 then
+            break
         end
+        task.wait(0.05)
     end
-    return eaten > 0 and "mined" or "failed"
+    return w.ateAt > t.fellAt and "mined" or "failed"
 end
 
--- One turn at the trees, nearest first. Returns false when the whole pass has to end.
+-- One turn at the trees. Returns false when the whole pass has to end.
 function autopilot.woodSession(go)
     local m = autopilot.mine
     local function mats() return (cosmetics.getProfile() or {}).Materials or {} end
@@ -295,38 +345,49 @@ function autopilot.woodSession(go)
     return not tally.stop
 end
 
--- Chops the trees whose wood `wants`, nearest first. Returns the last result, a note and the results counted.
+-- Chops the trees whose wood `wants`, most logs per second first. The next tree goes down while the last one falls.
+-- Returns the last result, a note and the results counted.
 function autopilot.chopTrees(go, wants, status)
+    local w, combat = autopilot.wood, require(cowGame.Shared.KickCombat)
     local since, failed, last, tally = os.clock(), 0, nil, {}
     local trees, weak = autopilot.woodTrees(wants)
     if #trees == 0 and weak then return last, "Hind Strength is too low for the trees you picked", tally end
-    while #trees > 0 and os.clock() - since < autopilot.wood.CYCLE do
-        if not go() then
-            tally.stop = 1
-            return last, nil, tally
-        end
-        local at, best, bestD = getRootPos(root) or Vector3.zero, nil, math.huge
+    local damage = combat.TreeDamage(combat.Power(tonumber(plr:GetAttribute("CowUpgrade_HindStrength")) or 0,
+        tonumber(plr:GetAttribute("CowGrowthScale")) or 1))
+    local chew = (tonumber(plr:GetAttribute("ChewCooldown")) or 0.7) + 0.1
+    local function count(t, got)
+        last = t.id .. " " .. got
+        tally[got] = (tally[got] or 0) + 1
+        failed = got == "failed" and failed + 1 or 0
+    end
+    local down -- felled, its logs not eaten yet
+    while true do
         for i = #trees, 1, -1 do
             local t = trees[i]
             if not t.model.Parent or t.model:GetAttribute("CowTreeFelled") == true or not wants(t.id) then
                 table.remove(trees, i)
             end
         end
-        for i, t in ipairs(trees) do
-            local d = (t.pos - at).Magnitude
-            if d < bestD then best, bestD = i, d end
+        local best = os.clock() - since < w.CYCLE
+            and autopilot.bestTree(trees, down and down.pos or getRootPos(root) or Vector3.zero, down and w.NEAR, damage, chew)
+        if not best and not down then return last, nil, tally end
+        local t, got, ate = best and table.remove(trees, best), nil, nil
+        if t then
+            status(t.id)
+            got = autopilot.fellTree(t, go)
         end
-        if not best then break end
-        local t = table.remove(trees, best)
-        status(t.id)
-        local got = autopilot.chopTree(t, go)
-        last = t.id .. " " .. got
-        tally[got] = (tally[got] or 0) + 1
-        if got == "stop" then return last, nil, tally end
-        failed = got == "failed" and failed + 1 or 0
-        if failed >= 4 then return last, "Wood: 4 trees in a row gave nothing", tally end
+        if down and got ~= "stop" then
+            ate = autopilot.eatLogs(down, go)
+            if ate ~= "stop" then count(down, ate) end
+        end
+        if got == "stop" or ate == "stop" then
+            tally.stop = 1
+            return last, nil, tally
+        end
+        if got == "failed" then count(t, got) end
+        down = got == "felled" and t or nil
+        if failed >= 4 and not down then return last, "Wood: 4 trees in a row gave nothing", tally end
     end
-    return last, nil, tally
 end
 
 -- ---------- Fishing: every fishing goal shares one session, as each cast can bring any of them ----------

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the FISHING, AUTOPILOT MATH, MINE, GEAR, LOCK and SETTINGS blocks, the CARAVAN ROAD and LAND blocks, and the RAFT HOME,
+"""Runs the WOOD, FISHING, AUTOPILOT MATH, MINE, GEAR, LOCK and SETTINGS blocks, the CARAVAN ROAD and LAND blocks, and the RAFT HOME,
 RAFT DOCK, PROMPT DISMISS, GROUND RECOVERY and DAILIES QUEST blocks of the hub (src/hub) under the luau CLI.
 
 Usage: python3 scripts/test_autopilot.py
@@ -739,6 +739,24 @@ print("fishing ok")
 """
 
 
+WOOD_CHECKS = """
+local autopilot = {}
+--WOOD
+local mt = { __sub = function(a, b) return { Magnitude = math.abs(a.x - b.x) } end }
+local function P(x) return setmetatable({ x = x }, mt) end
+local function T(x, logs, hp) return { pos = P(x), logs = logs, hp = hp } end
+local best = autopilot.bestTree
+assert(best({}, P(0), nil, 117, 0.5) == nil, "no trees")
+assert(best({ T(30, 5, 170), T(10, 5, 170) }, P(0), nil, 117, 0.5) == 2, "same size: the nearest")
+assert(best({ T(10, 5, 170), T(60, 12, 400) }, P(0), nil, 117, 0.5) == 2, "a big tree is worth the way")
+assert(best({ T(10, 5, 170), T(2000, 12, 400) }, P(0), nil, 117, 0.5) == 1, "but not across the map")
+assert(best({ T(10, 5, 600), T(20, 5, 170) }, P(0), nil, 117, 0.5) == 2, "fewer kicks first")
+assert(best({ T(300, 12, 400) }, P(0), 100, 117, 0.5) == nil, "nothing near enough")
+assert(best({ T(10, 5, 170) }, P(0), nil, 0, 0.5) == 1, "no damage known: no division by zero")
+print("wood ok")
+"""
+
+
 def block(text, name):
     begin, end = f"-- {name} BEGIN", f"-- {name} END"
     if text.count(begin) != 1 or text.count(end) != 1:
@@ -750,6 +768,7 @@ def main():
     text = hub.joined()
     runs = {"math": STUB + block(text, "AUTOPILOT MATH") + CHECKS,
             "mine": MINE_STUB + block(text, "AUTOPILOT MINE") + MINE_CHECKS,
+            "wood": WOOD_CHECKS.replace("--WOOD", block(text, "WOOD")),
             "fishing": FISHING_CHECKS.replace("--FISHING", block(text, "FISHING")),
             "road": ROAD_STUB + block(text, "CARAVAN ROAD") + ROAD_CHECKS,
             "land": LAND_CHECKS.replace("--LAND", block(text, "CARAVAN LAND")),
