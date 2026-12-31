@@ -76,6 +76,7 @@ updated: 2026-11-03T00:00:00Z
 - [x] Plan 7.8: Faster wood farm
 - [x] Plan 7.9: No rest between two fishing turns
 - [x] Plan 7.10: Graze the nearest ripe grass
+- [x] Plan 7.11: One raid for all the upgrades
 
 ### Phase 8: Maintainability
 **Status:** ✅ Complete

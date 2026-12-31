@@ -1,5 +1,5 @@
 -- @file 00-boot.lua
--- Cow Hub [739108e] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
+-- Cow Hub [75c25be] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
 -- Optimized for high framerates, zero-allocation math, memory safety, and executor stability.
 
 if not game:IsLoaded() then
@@ -141,7 +141,7 @@ do
 end
 
 local Window = Rayfield:CreateWindow({
-    Name = "Cow Hub [739108e]",
+    Name = "Cow Hub [75c25be]",
     Subtitle = "by Gemini & I",
     showIconOnly = true,
     theme = "frost",
@@ -17682,6 +17682,13 @@ end
 function autopilot.tooLong(waiting, hours, target)
     return hours ~= nil and hours > target * (waiting and 1 or 1.25)
 end
+
+-- Raids only pay for rebirths and upgrades. They go on until every upgrade is bought, also while one is affordable:
+-- upgrades are bought during the raid
+function autopilot.raidsDone(need)
+    return autopilot.filler == "Field Raid" and not autopilot.noRaids and not autopilot.upgradesLeft
+        and (need == nil or autopilot.lanternWait)
+end
 -- AUTOPILOT MATH END
 
 function autopilot.setStatus(text)
@@ -17803,7 +17810,8 @@ function autopilot.buyUpgrades(alive, need)
         autopilot.waitFor(3, function() return gained() >= #plan end)
         if gained() <= 0 then
             autopilot.upgradeRetryAt = os.clock() + 30
-            autopilot.upgradeFails += 1
+            -- Refused in a raid says nothing about the upgrades: bought after it, and it isn't left for that
+            if not fieldraid.inRaid() then autopilot.upgradeFails += 1 end
             return
         end
         autopilot.upgradeFails = 0
@@ -19236,10 +19244,8 @@ function autopilot.tick(token)
         autopilot.orphanRaftAt = os.clock() + 60
         task.spawn(rafting.endVoyage)
     end
-    -- Raids only pay for rebirths and upgrades. Nothing to pay for: leave this one, then farm resources
-    local short = autopilot.upgradesLeft
-        and #autopilot.upgradePlan(upgradeConfig, type(profile.UpgradeLevels) == "table" and profile.UpgradeLevels or {}, held, 1) == 0
-    local off = autopilot.filler == "Field Raid" and not autopilot.noRaids and not short and (need == nil or autopilot.lanternWait)
+    -- Nothing to pay for: leave this raid, then farm resources
+    local off = autopilot.raidsDone(need)
     if not fieldraid.inRaid() and plr:GetAttribute("CowFieldRaidRewardRoom") == nil then
         autopilot.raidsOff = off
     elseif off and fieldraid.inRaid() then
@@ -19846,4 +19852,4 @@ end
 -- ==========================
 afkRelog.startTimer()
 afkRelog.checkAndResumeState()
--- @build 0637217608e3279c
+-- @build c5c67d9b2cc8784e

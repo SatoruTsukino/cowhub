@@ -48,6 +48,13 @@ end
 function autopilot.tooLong(waiting, hours, target)
     return hours ~= nil and hours > target * (waiting and 1 or 1.25)
 end
+
+-- Raids only pay for rebirths and upgrades. They go on until every upgrade is bought, also while one is affordable:
+-- upgrades are bought during the raid
+function autopilot.raidsDone(need)
+    return autopilot.filler == "Field Raid" and not autopilot.noRaids and not autopilot.upgradesLeft
+        and (need == nil or autopilot.lanternWait)
+end
 -- AUTOPILOT MATH END
 
 function autopilot.setStatus(text)
@@ -169,7 +176,8 @@ function autopilot.buyUpgrades(alive, need)
         autopilot.waitFor(3, function() return gained() >= #plan end)
         if gained() <= 0 then
             autopilot.upgradeRetryAt = os.clock() + 30
-            autopilot.upgradeFails += 1
+            -- Refused in a raid says nothing about the upgrades: bought after it, and it isn't left for that
+            if not fieldraid.inRaid() then autopilot.upgradeFails += 1 end
             return
         end
         autopilot.upgradeFails = 0

@@ -44,6 +44,12 @@ assert(L(need(1000), 0, 300, 0) == 0, "none owned")
 assert(L(need(1000), 300, 300, 5) == 1, "held Calories cut the number needed")
 assert(L(need(1000), 800, 300, 5) == 0, "nearly there: none")
 autopilot.WAIT_SAMPLE = 1800
+autopilot.filler, autopilot.upgradesLeft, autopilot.lanternWait = "Field Raid", true, true
+assert(not autopilot.raidsDone(100) and not autopilot.raidsDone(nil), "upgrades left: keep raiding, whatever the rebirth does")
+autopilot.upgradesLeft = false
+assert(autopilot.raidsDone(100) and autopilot.raidsDone(nil), "all bought, rebirth too far off or not wanted")
+autopilot.lanternWait = false assert(not autopilot.raidsDone(100), "raiding for the rebirth")
+autopilot.filler = "Grazing" assert(not autopilot.raidsDone(nil), "not raiding anyway")
 local H, T = autopilot.rebirthHours, autopilot.tooLong
 assert(H(nil, 0, { perHour = 5, seconds = 9999 }) == nil and H(100, 0, { seconds = 9999 }) == nil, "no rebirth wanted, no rate yet")
 assert(H(100, 0, { perHour = 5, seconds = 600 }) == nil, "ten minutes of income decide nothing")

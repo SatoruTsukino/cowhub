@@ -60,10 +60,8 @@ function autopilot.tick(token)
         autopilot.orphanRaftAt = os.clock() + 60
         task.spawn(rafting.endVoyage)
     end
-    -- Raids only pay for rebirths and upgrades. Nothing to pay for: leave this one, then farm resources
-    local short = autopilot.upgradesLeft
-        and #autopilot.upgradePlan(upgradeConfig, type(profile.UpgradeLevels) == "table" and profile.UpgradeLevels or {}, held, 1) == 0
-    local off = autopilot.filler == "Field Raid" and not autopilot.noRaids and not short and (need == nil or autopilot.lanternWait)
+    -- Nothing to pay for: leave this raid, then farm resources
+    local off = autopilot.raidsDone(need)
     if not fieldraid.inRaid() and plr:GetAttribute("CowFieldRaidRewardRoom") == nil then
         autopilot.raidsOff = off
     elseif off and fieldraid.inRaid() then
