@@ -1,4 +1,4 @@
--- Cow Hub [c6c4b49] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
+-- Cow Hub [7a928ab] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
 -- Optimized for high framerates, zero-allocation math, memory safety, and executor stability.
 
 if not game:IsLoaded() then
@@ -71,10 +71,19 @@ end
 local Rayfield = loadstring(game:HttpGet('https://sirius.menu/gen2'))()
 _G.CowHubRayfield = Rayfield
 
--- Seed merged controls' new flags from the old ones before Rayfield loads the config.
--- The file is shared with cowhub.lua, so only add missing keys; never rewrite or delete old ones.
+-- Settings are kept per account: two accounts on one computer share the executor's folder. An account's first start
+-- copies the old shared file, which stays as it is (cowhub.lua still uses it).
+local accountConfig = "CowHubConfig_" .. game:GetService("Players").LocalPlayer.UserId
+pcall(function()
+    local folder = "Rayfield/Configurations/CowHub/"
+    if not isfile(folder .. accountConfig .. ".rfld") and isfile(folder .. "CowHubConfig.rfld") then
+        writefile(folder .. accountConfig .. ".rfld", readfile(folder .. "CowHubConfig.rfld"))
+    end
+end)
+
+-- Seed merged controls' new flags from the old ones before Rayfield loads the config: only adds missing keys
 do
-    local path = "Rayfield/Configurations/CowHub/CowHubConfig.rfld"
+    local path = "Rayfield/Configurations/CowHub/" .. accountConfig .. ".rfld"
     pcall(function()
         if not (isfile and readfile and writefile and isfile(path)) then return end
         local http = game:GetService("HttpService")
@@ -124,19 +133,21 @@ do
         if cfg.Toggle_AFK_Rejoin ~= nil or cfg.Slider_AFK_Interval ~= nil then
             seed("Slider_AFKRejoin", cfg.Toggle_AFK_Rejoin == false and 0 or (tonumber(cfg.Slider_AFK_Interval) or 6))
         end
+        -- Newer than the saved file: on until the user switches it off (came up off on an account that had never set it)
+        seed("Toggle_AutopilotCrates", true)
         if changed then writefile(path, http:JSONEncode(cfg)) end
     end)
 end
 
 local Window = Rayfield:CreateWindow({
-    Name = "Cow Hub [c6c4b49]",
+    Name = "Cow Hub [7a928ab]",
     Subtitle = "by Gemini & I",
     showIconOnly = true,
     theme = "frost",
     configuration = {
         autoSave = true,
         autoLoad = true,
-        fileName = "CowHubConfig",
+        fileName = accountConfig,
         customFolder = "CowHub",
     },
     KeySystem = false
@@ -506,9 +517,6 @@ do
         end
         local function setupHumanoid(h)
             if not h then return end
-            if dodge and (dodge.originalWalkSpeed == nil or dodge.originalWalkSpeed == 16) then
-                dodge.originalWalkSpeed = h.WalkSpeed
-            end
             h.Died:Connect(function()
                 if rafting and rafting.onSessionEnded and (rafting.isSailing or (rafting.status and rafting.status ~= "Idle")) then
                     rafting.onSessionEnded("Player died. Automated rafting stopped.")
@@ -681,7 +689,13 @@ local autopilot = {
     enabled = false, running = false, active = false,
     savedCF = nil,           -- where the cow returns after the barn trip
     rebirth = true, upgrades = true, aura = true, dailies = true, lanterns = true, caravans = true, smith = true,
+    crates = true,           -- open the crates and boxes it farms; off = collect them only
     filler = "Field Raid",   -- "Field Raid" | "River Rafting" | "Grazing" | "Keep Current"
+    -- Below RAID_REBIRTHS there are no field raids: the cow grazes in Clearing 10 instead, and while it is
+    -- rebirthing its way up (rush) nothing else gets a turn
+    RAID_REBIRTHS = 10, noRaids = false, rush = false,
+    CLEARING = "Clearing 10 Grazing", CLEARING_POS = Vector3.new(6321, 706, -175),
+    UPGRADE_SHARE = 0.05,    -- the dearest upgrade worth buying, as a part of the rebirth cost (they reset with it)
     DAILIES = "daily queue", dailiesDue = false,
     raft = { retryAt = 0, fails = 0, done = 0, last = nil }, -- the River Rafting filler
     SETTINGS_FILE = "AutopilotSettings.json",
@@ -695,16 +709,22 @@ local autopilot = {
         on = { ore = true, wood = true, fish = true }, -- the Mining / Wood / Fishing toggles
         raided = true,       -- a raid was run since the last cycle
         mithrilAt = -math.huge, -- when Mithril is back
+        restAt = -math.huge, -- the next cycle without raids in between
         RESPAWN = 425,       -- CavernConfig MithrilOre.RespawnSeconds 420
         RECHECK = 150,       -- nothing there: look again after this long
         LIMIT = 900,         -- one cycle never takes longer than this
         cut = nil, spent = 0 }, -- a cycle cut short by a caravan or a shift: the stage it was in, seconds used so far
     -- Replaces broken Mithril armor (before anything else) and a lost boat
     gear = { running = false, due = nil, retryAt = 0, note = nil, home = nil,
-        ARMOR = "new Mithril armor", BOAT = "new longboat", LOGS = "Bluwood logs",
-        WOOD = "FjordenBluwoodLogs", -- the strongest boat: 300 health, 10 logs
-        LOGS_HIND = 7,               -- Hind Strength a Bluwood tree takes
+        ARMOR = "armor", CLAD = "pumpernickel cladding", BOAT = "new boat", LOGS = "wood for a boat",
+        LADDER = { "MithrilCowArmor", "SteelCowArmor" }, -- strongest first; Steel until there is Mithril for the other
+        armorId = nil, plan = nil,   -- what to make and wear next, and the crafts for it
+        need = nil,                  -- ores still missing for the next armor: mined without being picked
+        cladCost = {}, cladRetryAt = 0, -- loaves one coating takes, per armor, as the blacksmith quoted it
+        WOOD = nil,                  -- what the next boat is built from: autopilot.boatWood
         boatRetryAt = 0,             -- a boat this account can't build yet mustn't cut the other farms short every two minutes
+        SMITH_POS = Vector3.new(-344.8, 703.1, -252.2), -- counter of the raid camp's blacksmith
+        STATIONS_POS = Vector3.new(-37, 2, -88), -- fire pit, forge and crafting trough of the Cow Caverns
         BOAT_LOGS = 10, STOCK = 30 }, -- fewer than a boat needs: chop up to this many
     -- Farm loops start while the script is still loading; the real lock functions replace these near the end
     holder = function() return nil end, nextUp = function() return nil end,
@@ -714,22 +734,26 @@ local autopilot = {
     status = "Idle", statusCard = nil,
     done = 0, fails = 0, MAX_FAILS = 3,
     rebirthRetryAt = 0, upgradeRetryAt = 0, auraRetryAt = 0,
+    upgradesLeft = false, upgradeFails = 0, -- the rebirth waits for the upgrades, unless the game keeps refusing them
     lanternsBroken = false,
     RAID_MINUTES = 10,       -- raid length when the raid tab sets no limit
     SMITH_MARGIN = 90,       -- leave a raid this long before the Blacksmith stops taking the shift
     WAIT_SAMPLE = 1800,      -- seconds of income before a rebirth may be called too far off (several raids and what comes between)
+    raidsOff = false,        -- no rebirth or upgrade to earn Calories for: resources instead of raids
+    FARMS = "Resource Farming",
+    RATE_FILE = "CowHub_AutopilotRate.json",
     lanternWait = false,     -- it is: the other farms go before the raids until more Spirit Lanterns turn up
-    RAFTS = "river rafting", raftFirst = false,
     RATE_SAMPLE = 300,       -- seconds of income before the hourly rate is trusted (about four raids)
     rate = { gained = 0, seconds = 0, perHour = nil, lastHeld = nil, lastAt = nil },
     UPGRADE_BURST = 25,      -- purchases sent at once; the server takes 30 per second
     -- Spending order: grazing income first. All five maxed doubles the rebirth Calorie bonus
+    -- Each one is maxed before the next gets a point; one that is still locked is passed over until it opens
     AURAS = {
-        { id = "LuckyClover", branch = "Jackpot" },
-        { id = "Springhoof", branch = "SpringRich" },
-        { id = "BrilliantLeadership", branch = "TrailGuide" },
-        { id = "Scarecrow", branch = "EscapeArtist" },
-        { id = "Trailblazer", branch = "Adventurous" },
+        { id = "LuckyClover", branch = "Jackpot" },            -- golden grass: always maxed first
+        { id = "Springhoof", branch = "SpringRich" },         -- grass grows back faster, richer patches
+        { id = "Trailblazer", branch = "Adventurous" },       -- up to +100% Calories, from rebirth 10
+        { id = "Scarecrow", branch = "EscapeArtist" },        -- more from hay, fewer hits taken
+        { id = "BrilliantLeadership", branch = "TrailGuide" }, -- only helps a herd
     },
 }
 
@@ -801,7 +825,7 @@ dodge = {
     retreatDistance = 25,
     retreatAngle = 45,
     walkSpeed = 26,
-    originalWalkSpeed = humanoid and humanoid.WalkSpeed or 16,
+    originalWalkSpeed = nil, -- only while "Run Away" has changed it
     detectionRadiusSq = 15 * 15,
     lingerDelay = 0.6,
     prioritizeMobsOverManatite = false,
@@ -818,6 +842,8 @@ dodge = {
     lastDamageRetreatTime = 0,
     threatStartTime = 0,
     startTime = 0,
+    BACK_LIMIT = 150,        -- studs; further away than this the cow isn't put back
+    dryCFrame = nil,         -- where it last stood on dry ground
 }
 
 aerial = {
@@ -1477,6 +1503,18 @@ do
     end
 end
 
+-- A state file of this account only. `fresh`: don't start from the shared one of earlier versions
+function hub.accountPath(fileName, fresh)
+    local own = resolveCowHubPath((string.gsub(fileName, "%.json$", "_" .. game:GetService("Players").LocalPlayer.UserId .. ".json")))
+    if not fresh then
+        pcall(function()
+            local shared = resolveCowHubPath(fileName)
+            if not isfile(own) and isfile(shared) then writefile(own, readfile(shared)) end
+        end)
+    end
+    return own
+end
+
 local saveWebhook, WEBHOOK_URL
 do
     local configFileName = resolveCowHubPath("CowScannerWebhook.txt")
@@ -1516,7 +1554,7 @@ local optionToSpeed = {
 }
 
 local settings = {
-    fileName = resolveCowHubPath("CowHub_Settings.json"),
+    fileName = hub.accountPath("CowHub_Settings.json"),
     data = {},
 }
 
@@ -1579,7 +1617,7 @@ local afkRelog = {
     sessionStartTime = os.time(),
     targetRejoinTime = os.time() + (6 * 3600),
     isRejoining = false,
-    fileName = resolveCowHubPath("CowHub_SessionPersistence.json"),
+    fileName = hub.accountPath("CowHub_SessionPersistence.json", true),
     timerThread = nil,
     statusCard = nil,
     lastLoggedPos = nil,
@@ -4098,7 +4136,7 @@ function dodge.findSafeDodgePosition(originPos, preCFrame, away2D, maxDist, pref
 
                 -- 2. Destination floor check (cast down from +2 studs to prevent clipping cave ceilings)
                 local floorHit = workspace:Raycast(testDest + Vector3.new(0, 2.0, 0), Vector3.new(0, -10, 0), dodgeRayParams)
-                if floorHit then
+                if floorHit and floorHit.Material ~= Enum.Material.Water then -- the river carries the cow off and kills it
                     local destRootY = floorHit.Position.Y + rootHeightOffset
 
                     -- Discard extreme vertical drops or mountain climbs (> 8 studs)
@@ -5227,7 +5265,12 @@ function aerial.checkHealth(now, rootPos)
             aerial.active = true
             aerial.startTime = now
             aerial.lastTime = now
-            aerial.preCFrame = root.CFrame
+            if dodge.isDodging or dodge.isUnderground then
+                dodge.goBack()
+                rootPos = getRootPos(root) or rootPos
+            end
+            aerial.preCFrame = dodge.home(root.CFrame)
+            dodge.lastRecordedHearts = currentHearts
             local hoverPos = rootPos + Vector3.new(0, aerial.height, 0)
             aerial.cframe = CFrame.new(hoverPos) * root.CFrame.Rotation
             char:PivotTo(aerial.cframe)
@@ -5259,7 +5302,7 @@ function aerial.checkHealth(now, rootPos)
             end
         end
     end
-    dodge.lastRecordedHearts = currentHearts
+    -- dodge.process runs next and has to see the loss too, so it records the hearts
 end
 
 -- Nearest alive mob within maxDistSq (2D) of pos, for retreats with no telegraphed attacker
@@ -5279,10 +5322,76 @@ function dodge.nearestMob(pos, maxDistSq)
     return best
 end
 
+-- DODGE BACK BEGIN (scripts/test_autopilot.py runs this block with stubs)
+-- Where a dodge ends: where it started, or the last dry spot if that was in the river
+function dodge.home(cf)
+    if not farm.isWaterAt(cf.Position) then return cf end
+    local dry = dodge.dryCFrame
+    return dry and (dry.Position - cf.Position).Magnitude < dodge.BACK_LIMIT and dry or cf
+end
+
+function dodge.place(cf)
+    char:PivotTo(cf)
+    root.CFrame = cf
+    for _, part in ipairs(charBaseParts) do
+        part.AssemblyLinearVelocity = Vector3.zero
+        part.AssemblyAngularVelocity = Vector3.zero
+    end
+end
+
+-- Ends a dodge: puts the cow back, whichever way it got away. Hiding underground is also what "Teleport Away" does
+-- when no spot around is free.
+function dodge.goBack()
+    local at = getRootPos(root)
+    if dodge.isUnderground then
+        root.Anchored = false
+        if dodge.lastSurfaceCFrame then dodge.place(dodge.home(dodge.lastSurfaceCFrame) + Vector3.new(0, 0.5, 0)) end
+        for _, part in ipairs(charBaseParts) do
+            if part.Name == "HumanoidRootPart" or part.Name == "UpperTorso" or part.Name == "Torso" then part.CanCollide = true end
+        end
+        dodge.isUnderground = false
+        dodge.lastSurfaceCFrame, dodge.lastSurfacePos, dodge.undergroundCFrame = nil, nil, nil
+    elseif dodge.preDodgeCFrame and at and (dodge.method == "Teleport Away (Surface)" or farm.isWaterAt(at)) then
+        -- Not when something else has taken the cow away meanwhile (a raid, a trip)
+        if (at - dodge.preDodgeCFrame.Position).Magnitude < dodge.BACK_LIMIT then dodge.place(dodge.home(dodge.preDodgeCFrame)) end
+    end
+    if humanoid then
+        -- Read at another time it can be 0 (the cow still loading), which would leave the cow standing
+        if dodge.originalWalkSpeed then humanoid.WalkSpeed = dodge.originalWalkSpeed end
+        if not farm.on then humanoid:Move(Vector3.zero, false) end
+    end
+    dodge.originalWalkSpeed = nil
+    dodge.isDodging = false
+    dodge.currentAttackingMob, dodge.preDodgePos, dodge.preDodgeCFrame = nil, nil, nil
+end
+
+-- Ends the low-health hover and any dodge. Left as it was, a hover carried on whenever the farms were next switched on
+function dodge.stop()
+    if aerial.active then
+        local at, back = root and getRootPos(root), aerial.preCFrame
+        aerial.active, aerial.cframe, aerial.preCFrame = false, nil, nil
+        if at and back and (at - back.Position).Magnitude < aerial.height + dodge.BACK_LIMIT then dodge.place(back) end
+    end
+    if root and (dodge.isDodging or dodge.isUnderground) then dodge.goBack() end
+end
+
+-- Remembers dry ground, and takes a cow that is farming out of the river
+function dodge.keepDry(now, rootPos)
+    if dodge.isDodging or dodge.isUnderground or now < (dodge.dryAt or 0) or plr:GetAttribute("CowRaftingTeam") then return end
+    dodge.dryAt = now + 0.25
+    if farm.isWaterAt(rootPos) then
+        local cf = root.CFrame
+        local home = dodge.home(cf)
+        if farm.on and home ~= cf then dodge.place(home) end
+    elseif humanoid and humanoid.FloorMaterial ~= Enum.Material.Air then
+        dodge.dryCFrame = root.CFrame
+    end
+end
+-- DODGE BACK END
+
 function dodge.process(now, rootPos)
     local currentHearts = dodge.getLocalPlayerHearts()
     local heartsDecreased = false
-    local heartsBelowNormal = false
 
     if currentHearts then
         if dodge.normalPlayerHearts == 0 or currentHearts > dodge.normalPlayerHearts then
@@ -5295,9 +5404,6 @@ function dodge.process(now, rootPos)
 
         if dodge.lastRecordedHearts ~= nil and currentHearts < dodge.lastRecordedHearts then
             heartsDecreased = true
-        end
-        if dodge.normalPlayerHearts > 0 and (dodge.normalPlayerHearts - currentHearts) > 0.05 then
-            heartsBelowNormal = true
         end
         dodge.lastRecordedHearts = currentHearts
     end
@@ -5329,8 +5435,22 @@ function dodge.process(now, rootPos)
     local attackingMobFound = false
     local attackingMobInstance = nil
 
+    dodge.keepDry(now, rootPos)
     local checkOrigin = (dodge.isUnderground and dodge.lastSurfacePos) or rootPos
     local losOrigin = checkOrigin + Vector3.new(0, 0.5, 0)
+    -- After a hop: is the place to go back to under attack?
+    local hopped = dodge.isDodging and not dodge.isUnderground and dodge.method == "Teleport Away (Surface)" and dodge.preDodgePos or nil
+    local homeAttacked = false
+    if hopped then
+        for _, mob in ipairs(cache.activeAuraMobs) do
+            local mobPos = mob.Parent and dodge.getMobAttackOrigin(mob)
+            if mobPos and get2DDistanceSq(hopped, mobPos) <= dodge.detectionRadiusSq and dodge.isMobAlive(mob)
+                and dodge.isWarningActive(dodge.findAttackWarning(mob), mob) then
+                homeAttacked = true
+                break
+            end
+        end
+    end
     for _, mob in ipairs(cache.activeAuraMobs) do
         if mob.Parent then
             local mobPos = dodge.getMobAttackOrigin(mob)
@@ -5355,7 +5475,7 @@ function dodge.process(now, rootPos)
         if armorDecreased and armorAtZero then
             damageRetreatTriggered = true
             dodge.lastDamageRetreatTime = now
-        elseif armorAtZero and heartsBelowNormal and not dodge.isDodging and (now - dodge.lastDamageRetreatTime > 2.0) then
+        elseif armorAtZero and heartsDecreased and not dodge.isDodging and (now - dodge.lastDamageRetreatTime > 2.0) then
             damageRetreatTriggered = true
             dodge.lastDamageRetreatTime = now
         end
@@ -5370,6 +5490,14 @@ function dodge.process(now, rootPos)
     end
 
     local shouldRetreat = (attackingMobFound and attackingMobInstance) or damageRetreatTriggered
+    if hopped then
+        if attackingMobFound and not homeAttacked and now - dodge.startTime > 0.3 then
+            dodge.goBack() -- it came after the cow: the first spot is the safe one now
+            return
+        elseif homeAttacked then
+            dodge.lastWarningSeenTime = math.max(now, dodge.lastWarningSeenTime)
+        end
+    end
 
     if shouldRetreat then
         -- A damage-only retreat holds at least 2.5 s (0.6 s linger after now + 1.9)
@@ -5479,7 +5607,7 @@ function dodge.process(now, rootPos)
                 end
             end
         else
-            if dodge.method == "Underground" and dodge.isUnderground and dodge.undergroundCFrame then
+            if dodge.isUnderground and dodge.undergroundCFrame then
                 char:PivotTo(dodge.undergroundCFrame)
                 root.CFrame = dodge.undergroundCFrame
                 root.AssemblyLinearVelocity = Vector3.zero
@@ -5507,53 +5635,7 @@ function dodge.process(now, rootPos)
     else
         if dodge.isDodging then
             if (now - dodge.lastWarningSeenTime >= dodge.lingerDelay) then
-                if dodge.method == "Underground" and dodge.isUnderground then
-                    if dodge.lastSurfaceCFrame then
-                        local surfaceTarget = dodge.lastSurfaceCFrame + Vector3.new(0, 0.5, 0)
-                        char:PivotTo(surfaceTarget)
-                        root.CFrame = surfaceTarget
-                    end
-                    root.Anchored = false
-                    for _, part in ipairs(charBaseParts) do
-                        part.AssemblyLinearVelocity = Vector3.zero
-                        part.AssemblyAngularVelocity = Vector3.zero
-                        if part.Name == "HumanoidRootPart" or part.Name == "UpperTorso" or part.Name == "Torso" then
-                            part.CanCollide = true
-                        end
-                    end
-                    dodge.isUnderground = false
-                    dodge.lastSurfaceCFrame = nil
-                    dodge.lastSurfacePos = nil
-                    dodge.undergroundCFrame = nil
-                elseif dodge.method == "Run Away (Surface)" then
-                    if humanoid then
-                        humanoid.WalkSpeed = dodge.originalWalkSpeed or 16
-                        if not farm.on then
-                            humanoid:Move(Vector3.zero, false)
-                        end
-                    end
-                elseif dodge.method == "Teleport Away (Surface)" then
-                    if humanoid then
-                        humanoid.WalkSpeed = dodge.originalWalkSpeed or 16
-                    end
-                    if dodge.preDodgeCFrame then
-                        local crystalStillValid = (manatite and manatite.auto and manatite.model and not manatite.blacklist[manatite.model])
-                            or (mithril and mithril.auto and mithril.model and not mithril.blacklist[mithril.model])
-                        if crystalStillValid then
-                            char:PivotTo(dodge.preDodgeCFrame)
-                            root.CFrame = dodge.preDodgeCFrame
-                            for _, part in ipairs(charBaseParts) do
-                                part.AssemblyLinearVelocity = Vector3.zero
-                                part.AssemblyAngularVelocity = Vector3.zero
-                            end
-                        end
-                    end
-                end
-
-                dodge.isDodging = false
-                dodge.currentAttackingMob = nil
-                dodge.preDodgePos = nil
-                dodge.preDodgeCFrame = nil
+                dodge.goBack()
 
                 if farm.on then
                     farm.currentTargetNode = nil
@@ -5583,7 +5665,7 @@ function dodge.process(now, rootPos)
                             humanoid:Move(Vector3.zero, false)
                         end
                     end
-                elseif dodge.method == "Underground" and dodge.isUnderground and dodge.undergroundCFrame then
+                elseif dodge.isUnderground and dodge.undergroundCFrame then
                     char:PivotTo(dodge.undergroundCFrame)
                     root.CFrame = dodge.undergroundCFrame
                     root.AssemblyLinearVelocity = Vector3.zero
@@ -5595,45 +5677,7 @@ function dodge.process(now, rootPos)
 end
 
 function dodge.cleanup()
-    if dodge.isUnderground then
-        if dodge.lastSurfaceCFrame then
-            local surfaceTarget = dodge.lastSurfaceCFrame + Vector3.new(0, 0.5, 0)
-            char:PivotTo(surfaceTarget)
-            root.CFrame = surfaceTarget
-        end
-        root.Anchored = false
-        for _, part in ipairs(charBaseParts) do
-            part.AssemblyLinearVelocity = Vector3.zero
-            part.AssemblyAngularVelocity = Vector3.zero
-            if part.Name == "HumanoidRootPart" or part.Name == "UpperTorso" or part.Name == "Torso" then
-                part.CanCollide = true
-            end
-        end
-        dodge.isUnderground = false
-        dodge.lastSurfaceCFrame = nil
-        dodge.lastSurfacePos = nil
-        dodge.undergroundCFrame = nil
-    end
-    if humanoid then
-        humanoid.WalkSpeed = dodge.originalWalkSpeed or 16
-        if not farm.on then
-            humanoid:Move(Vector3.zero, false)
-        end
-    end
-    if dodge.method == "Teleport Away (Surface)" and dodge.preDodgeCFrame then
-        if ((manatite and manatite.auto) or (mithril and mithril.auto)) then
-            char:PivotTo(dodge.preDodgeCFrame)
-            root.CFrame = dodge.preDodgeCFrame
-            for _, part in ipairs(charBaseParts) do
-                part.AssemblyLinearVelocity = Vector3.zero
-                part.AssemblyAngularVelocity = Vector3.zero
-            end
-        end
-    end
-    dodge.isDodging = false
-    dodge.currentAttackingMob = nil
-    dodge.preDodgePos = nil
-    dodge.preDodgeCFrame = nil
+    dodge.goBack()
 end
 
 function dodge.checkNearbyThreat(now, rootPos, prioritizedMobThisFrame)
@@ -8377,6 +8421,7 @@ function updateHeartbeatConnection()
                 -- === AERIAL RETREAT: Low-Health Emergency Hover ===
                 if aerial.active then
                     aerial.process(now, rootPos)
+                    rootPos = getRootPos(root) or rootPos -- it may just have come down: no dodge from up there
                 elseif dodge.auto and dodge.dodgeOnHeartsDecreased then
                     aerial.checkHealth(now, rootPos)
                 end
@@ -8458,28 +8503,7 @@ function updateHeartbeatConnection()
             HeartbeatConnection = nil
             _G.CowHubHeartbeat = nil
         end
-        if dodge.isUnderground and root and dodge.lastSurfaceCFrame then
-            setRootCFrame(dodge.lastSurfaceCFrame + Vector3.new(0, 0.5, 0))
-            pcall(function() root.Anchored = false end)
-            for _, part in ipairs(charBaseParts) do
-                part.AssemblyLinearVelocity = Vector3.zero
-                part.AssemblyAngularVelocity = Vector3.zero
-                if part.Name == "HumanoidRootPart" or part.Name == "UpperTorso" or part.Name == "Torso" then
-                    part.CanCollide = true
-                end
-            end
-            dodge.isUnderground = false
-            dodge.lastSurfaceCFrame = nil
-            dodge.lastSurfacePos = nil
-            dodge.undergroundCFrame = nil
-        end
-        if dodge.isDodging then
-            if humanoid then humanoid.WalkSpeed = dodge.originalWalkSpeed or 16 end
-            dodge.isDodging = false
-            dodge.currentAttackingMob = nil
-            dodge.preDodgePos = nil
-            dodge.preDodgeCFrame = nil
-        end
+        dodge.stop()
         if not farm.on and humanoid then humanoid:Move(Vector3.zero, false) end
     end
 end
@@ -8594,33 +8618,7 @@ do
         Flag = "Toggle_AutoDodge",
         Callback = function(Value)
             dodge.auto = Value
-            if not Value then
-                if dodge.isUnderground and root and dodge.lastSurfaceCFrame then
-                    setRootCFrame(dodge.lastSurfaceCFrame + Vector3.new(0, 0.5, 0))
-                    pcall(function() root.Anchored = false end)
-                    pcall(function()
-                        root.AssemblyLinearVelocity = Vector3.zero
-                        root.AssemblyAngularVelocity = Vector3.zero
-                    end)
-                    for _, part in ipairs(charBaseParts) do
-                        if part.Name == "HumanoidRootPart" or part.Name == "UpperTorso" or part.Name == "Torso" then
-                            part.CanCollide = true
-                        end
-                    end
-                    dodge.isUnderground = false
-                    dodge.lastSurfaceCFrame = nil
-                    dodge.lastSurfacePos = nil
-                    dodge.undergroundCFrame = nil
-                end
-                if dodge.isDodging then
-                    if humanoid then humanoid.WalkSpeed = dodge.originalWalkSpeed or 16 end
-                    dodge.isDodging = false
-                    dodge.currentAttackingMob = nil
-                    dodge.preDodgePos = nil
-                    dodge.preDodgeCFrame = nil
-                    if not farm.on and humanoid then humanoid:Move(Vector3.zero, false) end
-                end
-            end
+            if not Value then dodge.stop() end
             updateHeartbeatConnection()
         end,
     })
@@ -12825,12 +12823,19 @@ end
 hub.PROMPT_WORDS = { ["no thanks"] = true, ["not now"] = true, ["maybe later"] = true, ["later"] = true, ["got it"] = true, ["dismiss"] = true }
 hub.PROMPT_CLOSE = { -- windows whose "no" button says something else
     CowStartupUpdates = "Close", CowOldPartyBugReport = "CloseReport", CowEpochBlueInvite = "NotNow",
-    CowPrimordialSeal = "Dismiss", CowFeedbackPrompt = "DismissFeedback",
+    CowPrimordialSeal = "Dismiss", CowFeedbackPrompt = "DismissFeedback", NorthRiverFieldRaids = "Close",
 }
+-- One window for the raid summary, the sign-up, the blacksmith and herd invitations: only the summary closes by itself
+hub.PROMPT_TITLE = { NorthRiverFieldRaids = "Back from the fields" }
 -- The human check is the player's to answer; the others are opened on purpose, by the player or the hub
 hub.PROMPT_KEEP = { "botcheck", "npcdialogue", "menulayer", "votekick", "joinup", "profilesetup", "tutorial", "raftyard",
     "communitycode", "crafting", "rayfield", "cowhub", "hud", "shop", "plot", "construction", "auction", "loading" }
 hub.promptTries = setmetatable({}, { __mode = "k" })
+
+function hub.promptTitle(gui)
+    local label = gui:FindFirstChild("Title", true)
+    return label and label:IsA("TextLabel") and label.Text or nil
+end
 
 function hub.promptButton(gui)
     if not gui:IsA("ScreenGui") or not gui.Enabled then return nil end
@@ -12838,7 +12843,8 @@ function hub.promptButton(gui)
     for _, keep in ipairs(hub.PROMPT_KEEP) do
         if string.find(name, keep, 1, true) then return nil end
     end
-    local close = hub.PROMPT_CLOSE[gui.Name]
+    local close, title = hub.PROMPT_CLOSE[gui.Name], hub.PROMPT_TITLE[gui.Name]
+    if title and hub.promptTitle(gui) ~= title then return nil end
     for _, d in ipairs(gui:GetDescendants()) do
         if d:IsA("GuiButton") then
             local text = d:IsA("TextButton") and string.match(string.lower(d.Text), "^%s*(.-)%s*$") or ""
@@ -16434,7 +16440,7 @@ function dailies.setFlag(flag, on)
 end
 
 function dailies.pausePath()
-    return resolveCowHubPath(dailies.PAUSE_FILE)
+    return hub.accountPath(dailies.PAUSE_FILE)
 end
 
 function dailies.savePaused()
@@ -17335,6 +17341,7 @@ end
 
 function bake.send(action, pkt)
     pkt = pkt or bake.packet
+    while farm.botCheckActive do task.wait(1) end -- nothing is sent during a human check
     if not (pkt and pkt.Token) then return false end
     return dailies.fire("FieldRaidRequest", "Bakehouse", {
         Token = pkt.Token,
@@ -17345,7 +17352,7 @@ function bake.send(action, pkt)
 end
 
 function bake.alive(token)
-    return bake.enabled and _G.CowHubLoaded and _G.CowHubBakeToken == token
+    return bake.enabled and _G.CowHubLoaded and _G.CowHubBakeToken == token and (not bake.guard or bake.guard())
 end
 
 function bake.openSession(token, tablePart, prompt)
@@ -17353,6 +17360,7 @@ function bake.openSession(token, tablePart, prompt)
     if bake.packet and bake.packet.Stage == "Choose" and bake.packet.Token then
         return bake.packet
     end
+    while farm.botCheckActive do task.wait(1) end
     local startSeq = bake.packetSeq
     local function waitChoose(sec)
         local t0 = os.clock()
@@ -17594,6 +17602,7 @@ function bake.run(token)
             pcall(bake.send, "Close", bake.packet)
         end
     end)
+    while farm.botCheckActive do task.wait(1) end
     if here then caravan.land(here, 20) end
 
     if conn then conn:Disconnect() end
@@ -17825,7 +17834,8 @@ _G.CowHubFieldRaid = fieldraid -- debug handle (executor-side tests)
 -- ==========================
 -- AUTOPILOT MATH BEGIN (pure; scripts/test_autopilot.py runs this block)
 -- The next upgrades to buy, cheapest first, until `held` Calories are spent, all are maxed or `limit` is reached
-function autopilot.upgradePlan(upgradeConfig, levels, held, limit)
+-- Nothing dearer than `maxCost`: at low rebirths the upgrades would eat the whole rebirth price
+function autopilot.upgradePlan(upgradeConfig, levels, held, limit, maxCost)
     local next, plan = {}, {}
     for _, id in ipairs(upgradeConfig.Order) do next[id] = tonumber(levels[id]) or 0 end
     while #plan < limit do
@@ -17834,7 +17844,7 @@ function autopilot.upgradePlan(upgradeConfig, levels, held, limit)
             local cost = upgradeConfig.GetCost(id, next[id])
             if cost and (not best or cost < bestCost) then best, bestCost = id, cost end
         end
-        if not best or bestCost > held then break end
+        if not best or bestCost > held or maxCost and bestCost > maxCost then break end
         table.insert(plan, best)
         next[best] += 1
         held -= bestCost
@@ -17942,8 +17952,24 @@ function autopilot.trackRate(held)
     if r.seconds >= autopilot.RATE_SAMPLE then r.perHour = r.gained / r.seconds * 3600 end
 end
 
+-- Kept on disk: after a reload Autopilot would raid for half an hour just to find out again that the rebirth is too far off
+function autopilot.keepRate(rebirths)
+    local r, path = autopilot.rate, hub.accountPath(autopilot.RATE_FILE, true)
+    if not r.loaded then
+        r.loaded, r.savedAt = true, os.clock()
+        local ok, data = pcall(function() return isfile(path) and HttpService:JSONDecode(readfile(path)) end)
+        if ok and type(data) == "table" and data.rebirths == rebirths and r.seconds == 0
+            and tonumber(data.gained) and tonumber(data.seconds) then
+            r.gained, r.seconds = tonumber(data.gained), tonumber(data.seconds)
+        end
+    elseif os.clock() - r.savedAt > 60 and writefile then
+        r.savedAt = os.clock()
+        pcall(writefile, path, HttpService:JSONEncode({ rebirths = rebirths, gained = r.gained, seconds = r.seconds }))
+    end
+end
+
 -- Maxes every upgrade as soon as there are Calories for it, in bursts, in raids too
-function autopilot.buyUpgrades(token)
+function autopilot.buyUpgrades(alive, need)
     local _, upgradeConfig = autopilot.modules()
     if os.clock() < autopilot.upgradeRetryAt then return end
     local function total(levels)
@@ -17952,14 +17978,15 @@ function autopilot.buyUpgrades(token)
         return n
     end
     for _ = 1, 10 do
-        if not autopilot.alive(token) or farm.botCheckActive then return end
+        if not alive() or farm.botCheckActive then return end
         local profile = cosmetics.getProfile()
         if not profile then return end
         local levels = type(profile.UpgradeLevels) == "table" and profile.UpgradeLevels or {}
-        local plan = autopilot.upgradePlan(upgradeConfig, levels, chomp.getCalories() or tonumber(profile.Calories) or 0, autopilot.UPGRADE_BURST)
+        local plan = autopilot.upgradePlan(upgradeConfig, levels, chomp.getCalories() or tonumber(profile.Calories) or 0, autopilot.UPGRADE_BURST,
+            need and need * autopilot.UPGRADE_SHARE)
         if #plan == 0 then return end
         local before = total(levels)
-        autopilot.setStatus("Buying " .. #plan .. " upgrades")
+        if autopilot.running then autopilot.setStatus("Buying " .. #plan .. " upgrades") end
         for _, id in ipairs(plan) do dailies.fire("PurchaseUpgradeRequest", id) end
         local function gained()
             local p = cosmetics.getProfile()
@@ -17968,15 +17995,17 @@ function autopilot.buyUpgrades(token)
         autopilot.waitFor(3, function() return gained() >= #plan end)
         if gained() <= 0 then
             autopilot.upgradeRetryAt = os.clock() + 30
+            autopilot.upgradeFails += 1
             return
         end
+        autopilot.upgradeFails = 0
     end
 end
 
-function autopilot.spendAura(token)
+function autopilot.spendAura(alive)
     local _, _, auraConfig = autopilot.modules()
     if os.clock() < autopilot.auraRetryAt then return end
-    while autopilot.alive(token) and not farm.botCheckActive do
+    while alive() and not farm.botCheckActive do
         local profile = cosmetics.getProfile()
         if not profile then return end
         local levels = type(profile.AuraLevels) == "table" and profile.AuraLevels or {}
@@ -17991,7 +18020,7 @@ function autopilot.spendAura(token)
             end
         end
         if not pick then return end
-        autopilot.setStatus(string.format("Aura point: %s %d", pick.id, level + 1))
+        if autopilot.running then autopilot.setStatus(string.format("Aura point: %s %d", pick.id, level + 1)) end
         dailies.fire("AuraRequest", "Allocate", pick.id, level == 2 and pick.branch or nil)
         local done = autopilot.waitFor(5, function()
             local p = cosmetics.getProfile()
@@ -18075,7 +18104,7 @@ function autopilot.rebirthTrip(token, before)
     end)
     if rebirths() <= before then return false end
     autopilot.closeAuraBook()
-    if autopilot.aura then autopilot.spendAura(token) end
+    if autopilot.aura then autopilot.spendAura(function() return autopilot.alive(token) end) end
     return true
 end
 
@@ -18133,6 +18162,25 @@ function autopilot.watchRaid(held, need)
     fieldraid.path, fieldraid.pathTarget = nil, nil
 end
 
+-- What the cow does between tasks: raids once it may join them
+function autopilot.fillerNow()
+    if autopilot.filler == "Field Raid" and autopilot.noRaids then return autopilot.CLEARING end
+    if autopilot.filler == "Field Raid" and autopilot.raidsOff then return autopilot.FARMS end
+    return autopilot.filler
+end
+
+-- Autograze, Mob Aura and Auto-Dodge do the work; this only brings the cow to Clearing 10 and keeps its home there
+function autopilot.grazeClearing()
+    local spot = autopilot.CLEARING_POS
+    local at = getRootPos(root)
+    if at and (at - spot).Magnitude > farm.radius + 60 then
+        autopilot.setStatus("Going to Clearing 10")
+        if not caravan.land(CFrame.new(spot), 30) then return end
+        farm.currentTargetNode, farm.nextRandomPos = nil, nil
+    end
+    farm.anchorPos = spot
+end
+
 -- AUTOPILOT MINE BEGIN (scripts/test_autopilot.py runs this block with stubs)
 -- In farming order: ores (rarest first), wood, fishing
 autopilot.mine.RESOURCES = {
@@ -18182,15 +18230,28 @@ function autopilot.mineKind(id)
 end
 
 function autopilot.mineNeeds(id, mats)
-    if not autopilot.mine.pick[id] or not autopilot.mine.on[autopilot.mineKind(id)] then return false end
+    if not autopilot.mine.on[autopilot.mineKind(id)] then return false end
+    if autopilot.gear.need and (autopilot.gear.need[id] or 0) > 0 then return true end
+    if not autopilot.mine.pick[id] then return false end
     local goal = autopilot.mine.goal[id] or 0
     return goal <= 0 or luckyCrates.count(mats, id) < goal
 end
 
+-- The next armor needs ores, and no Mithril: nothing to wait for
+function autopilot.armorOres()
+    local need, ores = autopilot.gear.need, false
+    for id in pairs(need or {}) do ores = ores or autopilot.mineKind(id) == "ore" end
+    return ores and not need.MithrilOre
+end
+
 function autopilot.mineDue(mats)
-    local m = autopilot.mine
-    if m.running or (not m.cut and os.clock() < m.mithrilAt) then return false end
-    if (autopilot.filler == "Field Raid" or autopilot.filler == "River Rafting") and not m.raided then return false end
+    local m, filler = autopilot.mine, autopilot.fillerNow()
+    if m.running then return false end
+    -- Between raids a cycle is only worth it with Mithril back; without raids one follows the other
+    local gate = (autopilot.armorOres() or filler == autopilot.FARMS) and m.restAt or m.mithrilAt
+    if not m.cut and os.clock() < gate then return false end
+    -- One cycle per raid or voyage; while the rebirth waits for lanterns, as soon as Mithril is back
+    if (filler == "Field Raid" or filler == "River Rafting") and not m.raided and not autopilot.lanternWait then return false end
     for _, r in ipairs(m.RESOURCES) do
         if autopilot.mineNeeds(r.id, mats) then return true end
     end
@@ -18330,6 +18391,13 @@ function autopilot.woodTrees(wants)
     return list, weak
 end
 
+-- The main loop, and Mob Aura with it, is paused while a resource farm has the cow: bite what attacks it from here.
+-- True while there is something in reach.
+function autopilot.fightOff()
+    local at = farm.autoChompMobs and getRootPos(root)
+    return at and farm.processMobAura(os.clock(), at) or false
+end
+
 -- One tree. Returns "mined", "failed" or "stop"
 function autopilot.chopTree(t, go)
     local w, tree = autopilot.wood, t.model
@@ -18338,10 +18406,18 @@ function autopilot.chopTree(t, go)
     local spot = t.pos + away * w.STAND + Vector3.new(0, 3.5, 0)
     local stand = CFrame.lookAt(spot, Vector3.new(t.pos.X, spot.Y, t.pos.Z))
     if not caravan.land(stand, 15) then return go() and "failed" or "stop" end
-    local t0 = os.clock()
+    local t0, fought = os.clock(), false
     while tree.Parent and tree:GetAttribute("CowTreeFelled") ~= true do
         if not go() then return "stop" end
-        if os.clock() - t0 > 20 then return "failed" end
+        if os.clock() - t0 > 30 then return "failed" end
+        if autopilot.fightOff() then
+            fought = true
+            task.wait(0.1)
+            continue
+        elseif fought then -- the fight turned the cow away from the tree
+            fought = false
+            caravan.teleport(stand)
+        end
         local trunk, r, now = tree:FindFirstChild("Trunk"), caravan.root(), os.clock()
         if trunk and trunk:IsA("BasePart") and r then
             if caravan.flatDist(r.Position, spot) > 4 then
@@ -18359,6 +18435,11 @@ function autopilot.chopTree(t, go)
     t0 = last
     while os.clock() - last < 4 and os.clock() - t0 < 30 do
         if not go() then return "stop" end
+        if autopilot.fightOff() then
+            last = os.clock()
+            task.wait(0.1)
+            continue
+        end
         local r, log, logD = caravan.root(), nil, 45
         for _, part in ipairs(game:GetService("CollectionService"):GetTagged("CowWoodTarget")) do
             if part:IsA("BasePart") and part:IsDescendantOf(workspace) and part:GetAttribute("Available") ~= false
@@ -18590,7 +18671,8 @@ function autopilot.minePass(token)
                 if not autopilot.mineResource(r, go) then return end
             end
             -- Somebody else mined it: back to raiding, the rest waits for Mithril too
-            if r.id == "MithrilOre" and autopilot.mineNeeds(r.id, (cosmetics.getProfile() or {}).Materials or {}) and not m.anyUp then
+            if r.id == "MithrilOre" and autopilot.mineNeeds(r.id, (cosmetics.getProfile() or {}).Materials or {}) and not m.anyUp
+                and not autopilot.armorOres() and autopilot.fillerNow() ~= autopilot.FARMS then
                 m.mithrilAt = os.clock() + m.RECHECK -- not a trip to the cave after every raid
                 stop("Mithril not back yet")
                 return
@@ -18619,7 +18701,7 @@ function autopilot.minePass(token)
     if interrupted then
         m.cut, m.spent = stage, m.spent + os.clock() - started
     else
-        m.cut, m.raided = nil, false
+        m.cut, m.raided, m.restAt = nil, false, os.clock() + 30
     end
     fieldraid.returnedAt = os.clock() -- gives the daily queue its turn before the next raid
     m.running = false
@@ -18656,6 +18738,56 @@ function autopilot.craftPlan(recipes, order, mats, id)
     return plan
 end
 
+-- What is missing for one `id`, down to what has to be found: { PigIron = 7, Chitin = 1 }
+function autopilot.craftNeeds(recipes, order, mats, id, isOre)
+    local have, need = table.clone(mats), {}
+    -- The recipe for an item that starts from ores (gold bars also come from nuggets, which are fished)
+    local function source(item)
+        for _, sub in ipairs(order) do
+            if recipes[sub].Output == item then
+                local ores = true
+                for i in pairs(recipes[sub].Ingredients) do ores = ores and (isOre(i) or source(i) ~= nil) end
+                if ores then return recipes[sub] end
+            end
+        end
+        return nil
+    end
+    local function take(item, n)
+        local use = math.min(have[item] or 0, n)
+        have[item] = (have[item] or 0) - use
+        n -= use
+        if n <= 0 then return end
+        local recipe = source(item)
+        if not recipe then
+            need[item] = (need[item] or 0) + n
+            return
+        end
+        for i, per in pairs(recipe.Ingredients) do take(i, per * math.ceil(n / (recipe.Amount or 1))) end
+    end
+    for item, n in pairs(recipes[id].Ingredients) do take(item, n) end
+    return need
+end
+
+-- The strongest wood the raft yard takes at this rafting level (Bluwood from 15, plain rafts from the start), that
+-- the cow has or can chop; between equals the one it has most of. nil = none
+function autopilot.boatWood(build, combat, profile, hind)
+    local rafting, mats = profile.Rafting, profile.Materials or {}
+    if type(rafting) ~= "table" then return nil end
+    local level = build.LevelFromXp(rafting.Xp)
+    local best, bestHealth, bestOwned = nil, 0, -1
+    for _, id in ipairs(build.WoodOrder) do
+        local wood, owned, choppable = build.Woods[id], tonumber(mats[id]) or 0, false
+        for species, gives in pairs(combat.WoodBySpecies) do
+            if gives == id and hind >= combat.TreeRequiredLevel(species) then choppable = true end
+        end
+        if wood.MinLevel <= level and (owned >= build.WoodCost or choppable)
+            and (wood.Health > bestHealth or wood.Health == bestHealth and owned > bestOwned) then
+            best, bestHealth, bestOwned = id, wood.Health, owned
+        end
+    end
+    return best
+end
+
 -- What has to be replaced now, if the materials are there
 function autopilot.gearDue(profile, crafting)
     local g = autopilot.gear
@@ -18663,23 +18795,51 @@ function autopilot.gearDue(profile, crafting)
     g.note = nil
     local mats, armor, rafting = profile.Materials or {}, profile.Armor, profile.Rafting
     if type(armor) == "table" and type(armor.Pieces) == "table" then
-        local piece = armor.Pieces.MithrilCowArmor
-        if not piece or (tonumber(piece.Durability) or 1) <= 0 then
-            local plan, missing = autopilot.craftPlan(crafting.Recipes, crafting.RecipeOrder, mats, "MithrilCowArmor")
+        local function works(id)
+            local piece = armor.Pieces[id or ""]
+            return piece ~= nil and (tonumber(piece.Durability) or 1) > 0
+        end
+        local bare, target = not works(armor.Equipped), nil
+        g.hadMithril = g.hadMithril or works("MithrilCowArmor")
+        g.urgent = bare or g.hadMithril -- broken armor ends the raid; a better one waits for its end
+        for _, id in ipairs(g.LADDER) do
+            local plan = works(id) and {} or autopilot.craftPlan(crafting.Recipes, crafting.RecipeOrder, mats, id)
+            if works(id) and not bare then break end
             if plan then
-                g.plan = plan
+                g.armorId, g.plan, g.need = id, plan, nil
                 return g.ARMOR
             end
-            g.note = "Mithril armor broke. Not enough " .. missing .. " for a new one"
+            target = id
+        end
+        g.need = target and autopilot.craftNeeds(crafting.Recipes, crafting.RecipeOrder, mats, target,
+            function(id) return autopilot.mineKind(id) == "ore" end) or nil
+        if target then
+            local parts = {}
+            for id, n in pairs(g.need) do
+                table.insert(parts, n .. " " .. (crafting.Materials[id] and crafting.Materials[id].DisplayName or id))
+            end
+            table.sort(parts)
+            g.note = "Next armor: " .. crafting.Armor[target].DisplayName .. ", still needs " .. table.concat(parts, ", ")
+        end
+        -- Coating: fitted when it is nearly worn off. Another bread the user picked stays until it is gone
+        if not bare and os.clock() >= g.cladRetryAt then
+            local piece = armor.Pieces[armor.Equipped]
+            local coat, full = tonumber(piece.Cladding) or 0, crafting.Armor[armor.Equipped].MaxDurability / 2
+            local loaves = (tonumber(mats.Pumpernickel) or 0) + (bake.affordable("Pumpernickel", mats) or 0)
+            if coat < math.min(full, tonumber(piece.Durability) or full) * 0.25
+                and (coat <= 0 or (piece.Bread or "Pumpernickel") == "Pumpernickel")
+                and loaves >= (g.cladCost[armor.Equipped] or 1) then
+                return g.CLAD
+            end
         end
     end
     -- Only without a boat: building one replaces the boat you have.
     -- The game takes the boat out of the profile while it is on the water
-    if type(rafting) == "table" and os.clock() >= g.boatRetryAt then
+    -- and it takes one only for the Sly Moon quest or voyages
+    local sails = autopilot.filler == "River Rafting" or autopilot.dailies and dailies.slyMoon
+    if sails and g.WOOD and type(rafting) == "table" and os.clock() >= g.boatRetryAt then
         local logs = tonumber(mats[g.WOOD]) or 0
-        if logs < g.BOAT_LOGS then
-            return (tonumber(plr:GetAttribute("CowUpgrade_HindStrength")) or 0) >= g.LOGS_HIND and g.LOGS or nil
-        end
+        if logs < g.BOAT_LOGS then return g.LOGS end
         if type(rafting.Raft) ~= "table" and os.clock() - (g.boatOutAt or -math.huge) > 10 then return g.BOAT end
     end
     return nil
@@ -18692,7 +18852,8 @@ function autopilot.craftStation(kind)
     for _, st in ipairs(game:GetService("CollectionService"):GetTagged("CowCraftingStation")) do
         local t = st:GetAttribute("CowCraftingStationType")
         if st:IsDescendantOf(workspace) and (t == kind or (kind == "FirePit" and t == "Forge"))
-            and (st:GetAttribute("PublicCraftingStation") == true or st:GetAttribute("CreatorUserId") == plr.UserId) then
+            and (st:GetAttribute("PublicCraftingStation") == true or st:GetAttribute("CreatorUserId") == plr.UserId
+                or st:GetAttribute("CreatorUserId") == nil) then -- the cave's stations carry neither
             local pos = st:GetPivot().Position
             if (pos - at).Magnitude < bestD then best, bestD = st, (pos - at).Magnitude end
         end
@@ -18709,6 +18870,15 @@ function autopilot.craft(id)
         return luckyCrates.count(p.Materials or {}, recipe.Output)
     end
     local station = autopilot.craftStation(recipe.StationType)
+    if not station then -- not streamed in from here: the public ones stand together in the Cow Caverns
+        local spot = autopilot.gear.STATIONS_POS
+        pcall(function() plr:RequestStreamAroundAsync(spot, 5) end)
+        if not caravan.blocked() then caravan.land(CFrame.new(spot + Vector3.new(0, 5, 0))) end
+        autopilot.waitFor(10, function()
+            station = autopilot.craftStation(recipe.StationType)
+            return station ~= nil
+        end)
+    end
     if not station then
         autopilot.gear.note = "No " .. recipe.StationType .. " to craft at"
         return false
@@ -18735,20 +18905,98 @@ function autopilot.craftArmor(token)
     local g = autopilot.gear
     for i, id in ipairs(g.plan) do
         if not autopilot.alive(token) then return false end
-        g.status = string.format("crafting Mithril armor, step %d of %d", i, #g.plan)
+        g.status = string.format("crafting %s, step %d of %d", g.armorId, i, #g.plan)
         if not autopilot.craft(id) then return false end
     end
-    local function worn() return ((cosmetics.getProfile() or {}).Armor or {}).Equipped == "MithrilCowArmor" end
+    local function worn() return ((cosmetics.getProfile() or {}).Armor or {}).Equipped == g.armorId end
     if not autopilot.waitFor(1.5, worn) then
-        dailies.fire("CraftRequest", { Action = "Equip", ArmorId = "MithrilCowArmor" })
+        dailies.fire("CraftRequest", { Action = "Equip", ArmorId = g.armorId })
         autopilot.waitFor(4, worn)
     end
     return worn()
 end
 
+-- Bakes with the bakehouse farm, without changing what the user picked there
+function autopilot.bakeLoaves(token, count)
+    if bake.running or bake.enabled then return end
+    local recipe, mode, amount, dropdown = bake.recipe, bake.mode, bake.customAmount, bake.recipeDropdown
+    local own = {}
+    _G.CowHubBakeToken = own
+    bake.guard = function() return autopilot.alive(token) end
+    bake.running, bake.enabled, bake.paused = true, true, {} -- nothing to pause: Autopilot already holds the cow
+    bake.recipe, bake.mode, bake.customAmount, bake.recipeDropdown = "Pumpernickel", "Custom", count, nil
+    local ok, err = pcall(bake.run, own)
+    bake.recipe, bake.mode, bake.customAmount, bake.recipeDropdown = recipe, mode, amount, dropdown
+    bake.running, bake.enabled, bake.paused, bake.guard = false, false, nil, nil
+    if not ok then autopilot.gear.note = "Baking failed: " .. tostring(err) end
+end
+
+-- Pumpernickel coating at the raid camp's blacksmith (FieldRaidCampMenu): menu, quote, commit. Paid in bread only.
+function autopilot.cladArmor(token)
+    local g, seen = autopilot.gear, {}
+    local function profile() return cosmetics.getProfile() or {} end
+    local id = (profile().Armor or {}).Equipped
+    local function coat() return tonumber(((profile().Armor or {}).Pieces or {})[id] and profile().Armor.Pieces[id].Cladding) or 0 end
+    local function go() return autopilot.alive(token) and not caravan.blocked() end
+    local function quote()
+        g.status, seen = "asking the blacksmith for cladding", {}
+        dailies.atPos(g.SMITH_POS, function()
+            local ok, prompt = pcall(function()
+                return workspace.CowWorld.Decorations.NorthRiverOutfitters.BlacksmithHouseAndPorch["Blacksmith Porch"].CounterCollider.FieldRaidSmith
+            end)
+            if not ok then return end
+            for _ = 1, 3 do
+                if not go() then return end
+                fieldraid.firePrompt(prompt)
+                if autopilot.waitFor(3, function() return seen.Smith ~= nil end) then break end
+            end
+            if not seen.Smith or not go() then return end
+            fieldraid.fire("SmithQuote", { Action = "Clad", ArmorId = id, Bread = "Pumpernickel" })
+            autopilot.waitFor(4, function() return seen.Quote ~= nil end)
+        end)
+        local q = seen.Quote and seen.Quote.Quote
+        -- Only ever a Pumpernickel coating: the same counter also takes ingots and Moo Bucks
+        if type(q) ~= "table" or q.Action ~= "Clad" or q.Material ~= "Pumpernickel" or q.ArmorId ~= id then return nil end
+        g.cladCost[id] = tonumber(q.Cost) or 1
+        return q
+    end
+    local conn = cowRemotes.ClientEvent.OnClientEvent:Connect(function(name, data)
+        if name == "FieldRaid" and type(data) == "table" and data.Kind then seen[data.Kind] = data end
+    end)
+    local ok, done = pcall(function()
+        local q = quote()
+        if q and not q.CanAfford then
+            local mats = profile().Materials or {}
+            local short = g.cladCost[id] - luckyCrates.count(mats, "Pumpernickel")
+            if (bake.affordable("Pumpernickel", mats) or 0) < short then
+                g.note = "Cladding takes " .. g.cladCost[id] .. " Pumpernickel: not enough grain yet"
+                return false
+            end
+            g.status = "baking " .. short .. " Pumpernickel"
+            autopilot.bakeLoaves(token, short)
+            q = go() and quote() or nil
+        end
+        if not q or not q.CanAfford or not go() then
+            g.note = "Cladding: the blacksmith gave no quote"
+            return false
+        end
+        local before = coat()
+        fieldraid.fire("SmithCommit", q.Token)
+        return autopilot.waitFor(5, function() return coat() > before end)
+    end)
+    conn:Disconnect()
+    local menu = plr.PlayerGui:FindFirstChild("NorthRiverFieldRaids")
+    if menu and hub.promptTitle(menu) == "Blacksmith" and not farm.botCheckActive then
+        local close = menu:FindFirstChild("Close", true)
+        if close then hub.pressButton(close) end
+    end
+    if not ok then error(done, 0) end
+    return done
+end
+
 function autopilot.buildBoat()
     local g = autopilot.gear
-    g.status = "building a Bluwood longboat"
+    g.status = "building a boat from " .. g.WOOD
     local _, _, cf = rafting.getLaunchTarget()
     if not caravan.land(cf) then return false end
     task.wait(0.5)
@@ -18756,22 +19004,22 @@ function autopilot.buildBoat()
     if boat() then return true end
     dailies.fire("RaftingRequest", "YardBuild", g.WOOD)
     if autopilot.waitFor(6, boat) then return true end
-    g.note = "The raft yard didn't build the longboat"
+    g.note = "The raft yard didn't build a boat from " .. g.WOOD
     return false
 end
 
--- Bluwood only grows at Clearings 09 and 10, four trees that take a few minutes to grow back
+-- Wood for a boat. Bluwood only grows at Clearings 09 and 10, four trees that take a few minutes to grow back
 function autopilot.chopLogs(token)
     local g = autopilot.gear
     local function have() return luckyCrates.count((cosmetics.getProfile() or {}).Materials or {}, g.WOOD) end
     local before = have()
     local function go() return autopilot.alive(token) and not caravan.blocked() end
     autopilot.chopTrees(go, function(id) return id == g.WOOD and have() < g.STOCK end,
-        function(id) g.status = "chopping Bluwood · have " .. have() end)
+        function(id) g.status = string.format("chopping %s for a boat · have %d of %d", g.WOOD, have(), g.STOCK) end)
     if have() >= g.BOAT_LOGS then return true end
     g.progress = have() > before
-    g.note = g.progress and "Bluwood: " .. have() .. " logs so far, waiting for the trees to grow back"
-        or "No Bluwood logs: no tree standing, or Hind Strength is too low"
+    g.note = g.progress and "Boat: " .. have() .. " " .. g.WOOD .. " so far, waiting for the trees to grow back"
+        or "Boat: no tree standing that gives " .. g.WOOD
     return false
 end
 
@@ -18781,8 +19029,9 @@ function autopilot.gearTrip(token, what)
     g.home, g.progress = savedCF, false
     if chomp.mode == "Natural" then chomp.stopNatural() end
     fieldraid.stopWalk()
-    local ok, done = pcall(what == g.ARMOR and autopilot.craftArmor or what == g.LOGS and autopilot.chopLogs or autopilot.buildBoat, token)
-    if not ok then g.note = "Replacing gear failed: " .. tostring(done) end
+    local ok, done = pcall(what == g.ARMOR and autopilot.craftArmor or what == g.CLAD and autopilot.cladArmor
+        or what == g.LOGS and autopilot.chopLogs or autopilot.buildBoat, token)
+    if not ok then g.note = "Gear failed: " .. tostring(done) end
     -- Never move the cow out of a human check
     while farm.botCheckActive do task.wait(1) end
     pcall(function()
@@ -18790,7 +19039,10 @@ function autopilot.gearTrip(token, what)
         farm.lastStuckCheckPos, farm.lastStuckCheckTime, farm.currentTargetNode = nil, 0, nil
     end)
     if ok and done then
-        safeNotify({ Title = "Autopilot", Content = "Replaced: " .. what .. ".", Duration = 6 })
+        safeNotify({ Title = "Autopilot", Content = "Done: " .. what .. ".", Duration = 6 })
+        if what == g.CLAD then g.cladRetryAt = os.clock() + 30 end -- until the profile shows it
+    elseif what == g.CLAD then
+        g.cladRetryAt = os.clock() + 900
     else
         g.retryAt = os.clock() + 120
         if what ~= g.ARMOR and not g.progress then g.boatRetryAt = os.clock() + 1800 end
@@ -18857,7 +19109,6 @@ function autopilot.nextUp()
     if fieldraid.smithDue() then return "Blacksmith shift" end
     if autopilot.dailiesDue then return autopilot.DAILIES end
     if autopilot.mine.due then return "resource farming" end
-    if autopilot.raftFirst and not autopilot.mine.running then return autopilot.RAFTS end
     return nil
 end
 -- AUTOPILOT LOCK END
@@ -18868,35 +19119,41 @@ function autopilot.wanted()
     local list = {}
     local function set(flag, want, label) table.insert(list, { flag = flag, want = want, label = label }) end
     set("Toggle_AutoDismissRewards", true)
-    if autopilot.filler ~= "Keep Current" then
-        local raid = autopilot.filler == "Field Raid"
+    local filler, rush = autopilot.fillerNow(), autopilot.rush == true
+    if filler ~= "Keep Current" then
+        local raid = filler == "Field Raid"
         set("Toggle_Fish", false)
         set("Toggle_OreFarm", false)
         set("Toggle_Rafting_AutoLoop", false)
         set("Toggle_Rafting_Enabled", false)
         set("Toggle_AutoBake", false)
-        set("Toggle_Farm", autopilot.filler == "Grazing") -- its home radius would fight the walk to the raid camp
+        set("Toggle_Farm", filler == "Grazing" or filler == autopilot.CLEARING) -- its home radius would fight the walk to the raid camp
         set("Toggle_FieldRaidAuto", raid)
         set("Toggle_Chomp", true)
         set("Toggle_MobAura", true)
+        if filler == autopilot.CLEARING then set("Toggle_AutoDodge", true) end -- fjord spiders and blue snakes
     end
     if autopilot.caravans then
-        set("Toggle_CaravanAutofarm", true)
+        set("Toggle_CaravanAutofarm", not rush)
     end
     if autopilot.smith then
-        set("Toggle_SmithShift", true)
+        set("Toggle_SmithShift", not rush)
         set("Dropdown_LuckyCrates", true, "Blacksmith Crate")
     end
     if autopilot.lanterns then -- lanterns drop from the two quest boxes
         set("Dropdown_LuckyCrates", true, "Sly Moon Box")
         set("Dropdown_LuckyCrates", true, "Fisherman Box")
     end
-    if autopilot.smith or autopilot.lanterns then set("Toggle_LuckyCrates", true) end
+    if not autopilot.crates then
+        set("Toggle_LuckyCrates", false)
+    elseif autopilot.smith or autopilot.lanterns then
+        set("Toggle_LuckyCrates", true)
+    end
     if autopilot.dailies then
         for _, opt in ipairs(ui.optionDropdowns.Dropdown_DailiesQueue.options) do
             set("Dropdown_DailiesQueue", true, opt.label)
         end
-        set("Toggle_Dailies", true)
+        set("Toggle_Dailies", not rush)
     end
     return list
 end
@@ -18904,6 +19161,7 @@ end
 autopilot.READ = {
     Toggle_AutoDismissRewards = function() return fieldraid.autoDismiss == true end,
     Toggle_AutoBake = function() return bake.enabled == true end,
+    Toggle_AutoDodge = function() return dodge.auto == true end,
     Toggle_LuckyCrates = function() return luckyCrates.enabled == true end,
     Toggle_Dailies = function() return dailies.enabled == true end,
 }
@@ -18924,7 +19182,7 @@ function autopilot.settingKey(e) return e.flag .. (e.label and ("|" .. e.label) 
 function autopilot.loadSettings()
     if autopilot.saved then return end
     autopilot.saved = {}
-    local path = resolveCowHubPath(autopilot.SETTINGS_FILE)
+    local path = hub.accountPath(autopilot.SETTINGS_FILE)
     local ok, data = pcall(function() return isfile(path) and HttpService:JSONDecode(readfile(path)) end)
     if not ok or type(data) ~= "table" then return end
     for key, e in pairs(data) do
@@ -18938,7 +19196,7 @@ end
 
 function autopilot.storeSettings()
     if writefile then
-        pcall(writefile, resolveCowHubPath(autopilot.SETTINGS_FILE), HttpService:JSONEncode(autopilot.saved or {}))
+        pcall(writefile, hub.accountPath(autopilot.SETTINGS_FILE), HttpService:JSONEncode(autopilot.saved or {}))
     end
 end
 
@@ -19018,14 +19276,14 @@ end
 -- AUTOPILOT SETTINGS END
 
 -- Is the rebirth too far off? Looked at again every second, so a new lantern counts as soon as it is there.
--- Returns the line for the status card. Without lanterns and the daily quests that give them there is nothing to wait for.
+-- Returns the line for the status card. Without lanterns, or with the quest boxes that hold them never done or opened, there is nothing to wait for.
 function autopilot.checkLanternWait(profile, held, need)
     local was, config = autopilot.lanternWait, autopilot.modules()
     local rebirths = tonumber(profile.Rebirths) or 0
     local mine = (tonumber(profile.SpiritLanterns) or 0) + luckyCrates.count(profile.Materials or {}, "SpiritLantern")
     local function cost(k) return config.GetRebirthRequirement(rebirths, nil, mine + k) end
     local hours
-    if need and autopilot.lanterns and autopilot.dailies and not autopilot.lanternsBroken then
+    if need and autopilot.lanterns and autopilot.dailies and not autopilot.lanternsBroken and not autopilot.rush then
         hours = autopilot.rebirthHours(cost(0), held, autopilot.rate)
     end
     autopilot.lanternWait = autopilot.tooLong(was, hours, autopilot.targetHours)
@@ -19034,10 +19292,11 @@ function autopilot.checkLanternWait(profile, held, need)
     end
     if not autopilot.lanternWait then return nil end
     local left = 86400 - workspace:GetServerTimeNow() % 86400
-    return string.format("Rebirth is %s h away: other farms first until %d more Spirit Lanterns · next daily quests in %d h %02d min",
+    return string.format("Rebirth is %s h away: other farms first until %d more Spirit Lanterns · next daily quests in %d h %02d min%s",
         hours < 1e4 and string.format("%.0f", hours) or "over 10000",
         autopilot.lanternsNeeded(cost, held, (autopilot.rate.perHour or 0) * autopilot.targetHours, 60),
-        math.floor(left / 3600), math.floor(left % 3600 / 60))
+        math.floor(left / 3600), math.floor(left % 3600 / 60),
+        autopilot.crates and "" or " · Open Crates is off, so the lanterns stay in the quest boxes")
 end
 
 function autopilot.tick(token)
@@ -19045,29 +19304,47 @@ function autopilot.tick(token)
     if farm.botCheckActive then autopilot.setStatus("Paused: human check, please answer it") return end
     local profile = cosmetics.getProfile()
     if not profile then autopilot.setStatus("Waiting for the game profile") return end
-    local config = autopilot.modules()
+    local config, upgradeConfig = autopilot.modules()
     local held = chomp.getCalories() or tonumber(profile.Calories) or 0
     local rebirths = tonumber(profile.Rebirths) or 0
+    autopilot.keepRate(rebirths)
     autopilot.trackRate(held)
 
     local wantRebirth = autopilot.rebirth and (autopilot.stopAt <= 0 or rebirths < autopilot.stopAt)
     local need = wantRebirth and config.GetRebirthRequirement(rebirths, nil, profile.SpiritLanterns) or nil
+    autopilot.noRaids = rebirths < autopilot.RAID_REBIRTHS
+    autopilot.rush = autopilot.noRaids and need ~= nil and autopilot.filler == "Field Raid"
 
-    autopilot.rebirthReady = need ~= nil and held >= need and autopilot.fails < autopilot.MAX_FAILS
+    -- With raids open every upgrade comes first: stronger raids pay for the next rebirth
+    autopilot.upgradesLeft = autopilot.upgrades and not autopilot.noRaids and autopilot.upgradeFails < 5
+        and #autopilot.upgradePlan(upgradeConfig, type(profile.UpgradeLevels) == "table" and profile.UpgradeLevels or {}, math.huge, 1) > 0
+    autopilot.rebirthReady = need ~= nil and held >= need and not autopilot.upgradesLeft and autopilot.fails < autopilot.MAX_FAILS
         and os.clock() >= autopilot.rebirthRetryAt and (tonumber(plr:GetAttribute("CowAuctionHeld")) or 0) <= 0
     if rafting.voyage or rafting.onTeam() then autopilot.gear.boatOutAt = os.clock() end
-    autopilot.gear.due = autopilot.gearDue(profile, require(cowGame.Shared.CraftingConfig))
+    if not autopilot.gear.running then
+        autopilot.gear.WOOD = autopilot.boatWood(require(cowGame.Shared.RaftBuild), require(cowGame.Shared.KickCombat), profile,
+            tonumber(plr:GetAttribute("CowUpgrade_HindStrength")) or 0)
+    end
+    autopilot.gear.due = not autopilot.rush and autopilot.gearDue(profile, require(cowGame.Shared.CraftingConfig)) or nil
     if fieldraid.inRaid() then autopilot.mine.raided = true end
     autopilot.dailiesDue = dailies.waiting()
-    autopilot.mine.due = autopilot.mineDue(profile.Materials or {})
+    autopilot.mine.due = not autopilot.rush and autopilot.mineDue(profile.Materials or {})
     local waitNote = autopilot.checkLanternWait(profile, held, need)
-    autopilot.raftFirst = autopilot.lanternWait and autopilot.filler == "Field Raid" and autopilot.raftDue(profile)
     if os.clock() - autopilot.startedAt < 5 then autopilot.setStatus("Starting") return end -- saved settings still loading
     -- A voyage nobody steers (the hub was reloaded mid-river) would keep the cow on the raft team for good
     if rafting.onTeam() and not rafting.enabled and not rafting.voyage and autopilot.filler ~= "Keep Current"
         and os.clock() >= (autopilot.orphanRaftAt or 0) then
         autopilot.orphanRaftAt = os.clock() + 60
         task.spawn(rafting.endVoyage)
+    end
+    -- Raids only pay for rebirths and upgrades. Nothing to pay for: leave this one, then farm resources
+    local short = autopilot.upgradesLeft
+        and #autopilot.upgradePlan(upgradeConfig, type(profile.UpgradeLevels) == "table" and profile.UpgradeLevels or {}, held, 1) == 0
+    local off = autopilot.filler == "Field Raid" and not autopilot.noRaids and not short and (need == nil or autopilot.lanternWait)
+    if not fieldraid.inRaid() and plr:GetAttribute("CowFieldRaidRewardRoom") == nil then
+        autopilot.raidsOff = off
+    elseif off and fieldraid.inRaid() then
+        fieldraid.leaveNow()
     end
     autopilot.applySettings()
 
@@ -19083,10 +19360,12 @@ function autopilot.tick(token)
     if autopilot.gear.note then summary ..= "\n" .. autopilot.gear.note end
 
     -- Whatever the cow is doing; not once the rebirth is affordable, as that spends and resets everything
-    if autopilot.upgrades and not autopilot.rebirthReady and not autopilot.active then autopilot.buyUpgrades(token) end
+    if autopilot.upgrades and not autopilot.rebirthReady and not autopilot.active then
+        autopilot.buyUpgrades(function() return autopilot.alive(token) end, autopilot.noRaids and need or nil)
+    end
 
     if fieldraid.inRaid() then
-        if autopilot.gear.due == autopilot.gear.ARMOR then fieldraid.leaveNow() else autopilot.watchRaid(held, need) end
+        if autopilot.gear.due == autopilot.gear.ARMOR and autopilot.gear.urgent then fieldraid.leaveNow() else autopilot.watchRaid(held, need) end
         autopilot.setStatus("Field raid (" .. tostring(fieldraid.status) .. ")\n" .. summary)
         return
     end
@@ -19099,12 +19378,14 @@ function autopilot.tick(token)
         hub.spawn(function() autopilot.gearTrip(token, what) end)
         return
     end
-    if autopilot.aura then autopilot.spendAura(token) end
+    if autopilot.aura then autopilot.spendAura(function() return autopilot.alive(token) end) end
     -- Only while the cow is free: the game refuses a lantern in the middle of mining or a caravan
-    while need and autopilot.lanterns and not autopilot.rebirthReady and autopilot.alive(token) and not autopilot.busyReason()
+    while need and autopilot.lanterns and not autopilot.upgradesLeft and not autopilot.rebirthReady and autopilot.alive(token) and not autopilot.busyReason()
         and autopilot.lightLantern(cosmetics.getProfile() or profile, held) do task.wait(0.5) end
     if autopilot.rebirthReady then autopilot.doRebirth(token, profile) return end
-    if need and held >= need then
+    if need and autopilot.upgradesLeft then
+        summary = "All upgrades first, then the rebirth\n" .. summary
+    elseif need and held >= need then
         -- Can't rebirth right now: say why and farm on
         if (tonumber(plr:GetAttribute("CowAuctionHeld")) or 0) > 0 then
             -- Rebirthing spends everything held, so let the auction settle first
@@ -19122,11 +19403,17 @@ function autopilot.tick(token)
         return
     end
     local first = autopilot.nextUp()
-    if (first == autopilot.RAFTS or autopilot.filler == "River Rafting" and not first and autopilot.raftDue(profile)) and autopilot.claim("rafting") then
+    if autopilot.filler == "River Rafting" and not first and autopilot.raftDue(profile) and autopilot.claim("rafting") then
         hub.spawn(function() autopilot.raftTrip(token) end)
         return
     end
-    autopilot.setStatus("Farming (" .. autopilot.filler .. ")\n" .. (autopilot.raft.last and autopilot.raft.last .. "\n" or "") .. summary)
+    if autopilot.fillerNow() == autopilot.CLEARING and not first then autopilot.grazeClearing() end
+    if autopilot.rush then summary = "Field raids open at rebirth " .. autopilot.RAID_REBIRTHS .. ": only rebirths until then\n" .. summary end
+    if autopilot.fillerNow() == autopilot.FARMS then
+        summary = (need and "No raids while the rebirth waits" or "No raids: Rebirth is off or done, and the upgrades are paid for")
+            .. ". Next: ores, trees, fishing and quests as they come up\n" .. summary
+    end
+    autopilot.setStatus("Farming (" .. autopilot.fillerNow() .. ")\n" .. (autopilot.raft.last and autopilot.raft.last .. "\n" or "") .. summary)
 end
 
 function autopilot.raftDue(profile)
@@ -19158,7 +19445,7 @@ end
 function autopilot.start()
     if autopilot.running then return end
     autopilot.running = true
-    autopilot.fails, autopilot.rebirthRetryAt, autopilot.lanternsBroken = 0, 0, false
+    autopilot.fails, autopilot.rebirthRetryAt, autopilot.lanternsBroken, autopilot.upgradeFails = 0, 0, false, 0
     autopilot.startedAt, autopilot.owner = os.clock(), nil
     local token = {}
     _G.CowHubAutopilotToken = token
@@ -19171,11 +19458,31 @@ function autopilot.start()
     end)
 end
 
+-- Upgrades and aura points for a user who plays by hand. While Autopilot is on, its own option decides
+function autopilot.setAutoUpgrade(on)
+    local token = on and {} or nil
+    autopilot.upgradeToken = token
+    if not on then return end
+    local function alive()
+        return autopilot.upgradeToken == token and _G.CowHubLoaded and not autopilot.enabled
+            and plr:GetAttribute("CowRebirthing") ~= true
+    end
+    hub.spawn(function()
+        while autopilot.upgradeToken == token do
+            if alive() then
+                pcall(autopilot.spendAura, alive)
+                pcall(autopilot.buyUpgrades, alive)
+            end
+            task.wait(2)
+        end
+    end)
+end
+
 -- Off hands every setting back the way the user had it
 function autopilot.stop()
     if not autopilot.running then return end
     autopilot.running, autopilot.rebirthReady, autopilot.owner = false, false, nil
-    autopilot.lanternWait, autopilot.raftFirst = false, false
+    autopilot.lanternWait, autopilot.raidsOff = false, false
     _G.CowHubAutopilotToken = nil
     autopilot.restoreSettings()
     autopilot.setStatus("Idle")
@@ -19215,6 +19522,20 @@ do
         { label = "Blacksmith Crates", default = true, fn = function(Value) autopilot.smith = Value end },
     })
 
+    AutoTab:CreateToggle({
+        Name = "Open Crates (off = only collect them)",
+        CurrentValue = true,
+        Flag = "Toggle_AutopilotCrates",
+        Callback = function(Value) autopilot.crates = Value end,
+    })
+
+    AutoTab:CreateToggle({
+        Name = "Auto-Upgrade and Aura While Autopilot Is Off",
+        CurrentValue = false,
+        Flag = "Toggle_AutoUpgrade",
+        Callback = autopilot.setAutoUpgrade,
+    })
+
     AutoTab:CreateSection({ Name = "Farms, First One Goes First" })
     for _, f in ipairs({
         { "1. Rebirth", "Rebirth", function(Value) autopilot.rebirth = Value end },
@@ -19227,7 +19548,7 @@ do
 
     AutoTab:CreateDropdown({
         Name = "Farm Between Tasks",
-        Options = { "Field Raid", "River Rafting", "Grazing", "Keep Current" },
+        Options = { "Field Raid", "River Rafting", "Grazing", autopilot.CLEARING, "Keep Current" },
         CurrentOption = { "Field Raid" },
         MultipleOptions = false,
         Flag = "Dropdown_AutopilotFiller",
@@ -19458,6 +19779,7 @@ do
                 farm.autoChompMobs = false
                 farm.autoFish = false
                 autopilot.enabled = false
+                autopilot.upgradeToken = nil
                 _G.CowHubAutopilotToken = nil
                 fieldraid.auto = false
                 fieldraid.smith.enabled = false
@@ -19491,44 +19813,7 @@ do
                     end)
                 end
 
-                if aerial then
-                    pcall(function()
-                        if aerial.active and root then
-                            aerial.active = false
-                            pcall(function() root.Anchored = false end)
-                            if aerial.preCFrame then
-                                pcall(function() char:PivotTo(aerial.preCFrame) end)
-                                pcall(function() setRootCFrame(aerial.preCFrame) end)
-                            end
-                            pcall(function()
-                                root.AssemblyLinearVelocity = Vector3.zero
-                                root.AssemblyAngularVelocity = Vector3.zero
-                            end)
-                            aerial.cframe = nil
-                            aerial.preCFrame = nil
-                        end
-                    end)
-                end
-
-                if dodge then
-                    pcall(function()
-                        if dodge.isUnderground and root and dodge.lastSurfaceCFrame then
-                            setRootCFrame(dodge.lastSurfaceCFrame + Vector3.new(0, 0.5, 0))
-                            pcall(function() root.Anchored = false end)
-                            pcall(function()
-                                root.AssemblyLinearVelocity = Vector3.zero
-                                root.AssemblyAngularVelocity = Vector3.zero
-                            end)
-                            dodge.isUnderground = false
-                            dodge.currentUndergroundRetreatOffset = nil
-                        end
-                        if dodge.isDodging then
-                            if humanoid then humanoid.WalkSpeed = dodge.originalWalkSpeed or 16 end
-                            dodge.isDodging = false
-                            dodge.currentAttackingMob = nil
-                        end
-                    end)
-                end
+                if dodge then pcall(dodge.stop) end
 
                 if afkRelog then
                     pcall(function()

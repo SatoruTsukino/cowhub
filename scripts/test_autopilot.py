@@ -29,6 +29,7 @@ assert(#P(UC, {}, 100, 25) == 0, "can't afford any")
 local first = P(UC, {}, 135 + 175, 25)
 assert(#first == 2 and first[1] == "BitePower" and first[2] == "ChewSpeed", "cheapest first, never more than held")
 assert(#P(UC, {}, 1e12, 25) == 25, "one burst at a time")
+assert(#P(UC, {}, 1e12, 1000, 500) == 9, "nothing dearer than the cap")
 local all, levels = P(UC, {}, 1e12, 1000), {}
 for _, id in ipairs(all) do levels[id] = (levels[id] or 0) + 1 end
 assert(levels.BitePower == 25 and levels.HindStrength == 10 and levels.ChewSpeed == 15 and levels.Rumen == 10, "everything maxed")
@@ -55,8 +56,10 @@ print("autopilot math ok")
 
 
 MINE_STUB = """
-local autopilot = { filler = "Field Raid", mine = { running = false, raided = true, mithrilAt = -math.huge, pick = {}, goal = {},
+local autopilot = { filler = "Field Raid", gear = {}, mine = { running = false, raided = true, mithrilAt = -math.huge, pick = {}, goal = {},
     on = { ore = true, wood = true, fish = true } } }
+autopilot.FARMS, autopilot.mine.restAt = "Resource Farming", -math.huge
+function autopilot.fillerNow() return autopilot.filler end
 local luckyCrates = {}
 function luckyCrates.count(mats, id) return mats[id] or 0 end
 """
@@ -78,6 +81,7 @@ m.goal.MithrilOre = 0
 assert(autopilot.mineDue(mats), "0 = no limit")
 m.raided = false
 assert(not autopilot.mineDue(mats), "one cycle, then a raid")
+autopilot.lanternWait = true assert(autopilot.mineDue(mats), "waiting for lanterns: no raid in between") autopilot.lanternWait = false
 autopilot.filler = "Grazing"
 assert(autopilot.mineDue(mats), "no raids to wait for")
 autopilot.filler, m.raided = "Field Raid", true
@@ -88,9 +92,23 @@ assert(not autopilot.mineDue(mats), "the other ores wait for Mithril as well")
 m.cut = 4
 assert(autopilot.mineDue(mats), "a cycle cut short carries on")
 m.cut = nil
+autopilot.filler, m.raided = autopilot.FARMS, false
+assert(autopilot.mineDue(mats), "no raids: neither Mithril nor a raid to wait for")
+m.restAt = os.clock() + 30 assert(not autopilot.mineDue(mats), "a short rest between two cycles") m.restAt = -math.huge
+autopilot.filler, m.raided = "Field Raid", true
 m.mithrilAt, m.running = -math.huge, true
 assert(not autopilot.mineDue(mats), "one pass at a time")
-m.running, m.pick = false, { MapleLogs = true }
+m.running, m.pick, m.goal = false, { MithrilOre = true }, { MithrilOre = 100 }
+m.mithrilAt = os.clock() + 100
+autopilot.gear.need = { PigIron = 7, Chitin = 1 }
+assert(autopilot.mineNeeds("PigIron", {}) and not autopilot.mineNeeds("CrazyCoal", {}), "ores for armor are mined without a pick")
+assert(autopilot.mineDue({}), "they don't wait for Mithril")
+m.raided = false assert(not autopilot.mineDue({}), "still one cycle per raid") m.raided = true
+m.on.ore = false assert(not autopilot.mineDue({}), "Mining toggle off") m.on.ore = true
+autopilot.gear.need = { PigIron = 7, MithrilOre = 2 } assert(not autopilot.mineDue({}), "Mithril armor waits for Mithril")
+autopilot.gear.need = { Chitin = 1 } assert(not autopilot.mineDue({}), "no ore missing")
+autopilot.gear.need, m.mithrilAt, m.goal = nil, -math.huge, {}
+m.pick = { MapleLogs = true }
 assert(autopilot.mineDue({}), "wood alone is farmed too")
 m.on.wood = false
 assert(not autopilot.mineDue({}) and autopilot.mineSummary({}) == "", "Wood toggle off")
@@ -147,21 +165,28 @@ print("caravan road ok")
 """
 
 GEAR_STUB = """
-local autopilot = { gear = { running = false, retryAt = 0, ARMOR = "armor", BOAT = "boat", LOGS = "logs",
-    WOOD = "FjordenBluwoodLogs", BOAT_LOGS = 10, STOCK = 30, LOGS_HIND = 7, boatRetryAt = 0 } }
-local hind = 10
-local plr = { GetAttribute = function(_, k) return k == "CowUpgrade_HindStrength" and hind or nil end }
+local dailies = { slyMoon = true }
+local autopilot = { dailies = true, filler = "Field Raid", gear = { running = false, retryAt = 0, ARMOR = "armor", CLAD = "clad",
+    LADDER = { "MithrilCowArmor", "SteelCowArmor" }, cladCost = {}, cladRetryAt = 0, BOAT = "boat", LOGS = "logs",
+    WOOD = "FjordenBluwoodLogs", BOAT_LOGS = 10, STOCK = 30, boatRetryAt = 0 } }
 -- CraftingConfig, Dec 2026 dump
 local crafting = {
-    RecipeOrder = { "SteelIngot", "GoldBarFromNuggets", "GoldBarFromOre", "MithrilIngot", "MithrilCowArmor" },
+    RecipeOrder = { "SteelIngot", "GoldBarFromNuggets", "GoldBarFromOre", "MithrilIngot", "SteelCowArmor", "MithrilCowArmor" },
+    Materials = { PigIron = { DisplayName = "Pig Iron" } },
+    Armor = { CopperCowArmor = { DisplayName = "Copper", MaxDurability = 250 }, SteelCowArmor = { DisplayName = "Steel", MaxDurability = 1000 },
+        MithrilCowArmor = { DisplayName = "Mithril", MaxDurability = 1500 } },
     Recipes = {
         SteelIngot = { Ingredients = { PigIron = 2, CrazyCoal = 3 }, Output = "SteelIngot", Amount = 1 },
         GoldBarFromNuggets = { Ingredients = { GoldNugget = 12 }, Output = "GoldBar", Amount = 1 },
         GoldBarFromOre = { Ingredients = { GoldOre = 2 }, Output = "GoldBar", Amount = 1 },
         MithrilIngot = { Ingredients = { MithrilOre = 2, GoldBar = 1, CrazyCoal = 5 }, Output = "MithrilIngot", Amount = 1 },
+        SteelCowArmor = { Ingredients = { Chitin = 3, SteelIngot = 5 }, ArmorId = "SteelCowArmor" },
         MithrilCowArmor = { Ingredients = { Chitin = 3, MithrilIngot = 5, SteelIngot = 3, GoldBar = 3 }, ArmorId = "MithrilCowArmor" },
     },
 }
+local bake = { affordable = function(_, mats) return math.min(math.floor((mats.RyeGrain or 0) / 5), mats.BarleyGrain or 0) end }
+local ORES = { PigIron = true, CrazyCoal = true, GoldOre = true, MithrilOre = true }
+function autopilot.mineKind(id) return ORES[id] and "ore" or nil end
 """
 
 GEAR_CHECKS = """
@@ -188,7 +213,7 @@ local none, missing = plan({ Chitin = 3, MithrilOre = 9, GoldNugget = 900, Crazy
 assert(none == nil and missing == "MithrilIngot", "names what is missing")
 
 local g, full = autopilot.gear, { Chitin = 3, MithrilIngot = 5, SteelIngot = 3, GoldBar = 3, FjordenBluwoodLogs = 10 }
-local boat, worn = { Raft = { Wood = "MapleLogs" } }, { Pieces = { MithrilCowArmor = { Durability = 5 } } }
+local boat, worn = { Raft = { Wood = "MapleLogs" } }, { Equipped = "MithrilCowArmor", Pieces = { MithrilCowArmor = { Durability = 5 } } }
 local function due(armor, raft, mats) return autopilot.gearDue({ Materials = mats or full, Armor = armor, Rafting = raft }, crafting) end
 assert(due(worn, boat) == nil, "nothing broken: never crafts or builds over a boat")
 assert(due(nil, nil) == nil, "profile not complete yet: does nothing")
@@ -197,10 +222,49 @@ assert(due({ Pieces = { MithrilCowArmor = { Durability = 0 } } }, {}) == "armor"
 assert(due(worn, {}) == "boat", "no boat")
 g.boatOutAt = os.clock() assert(due(worn, {}) == nil, "the boat is on the water") g.boatOutAt = nil
 assert(due(worn, {}, {}) == "logs" and due(worn, boat, { FjordenBluwoodLogs = 9 }) == "logs", "too few logs for a boat: chop first")
-hind = 6 assert(due(worn, {}, {}) == nil and due(worn, boat, {}) == nil, "too weak for Bluwood: farms on") hind = 10
+g.WOOD = nil assert(due(worn, {}, {}) == nil and due(worn, boat, {}) == nil, "no wood it could use: farms on") g.WOOD = "FjordenBluwoodLogs"
+-- RaftBuild and KickCombat, Dec 2026 dump
+local build = { WoodCost = 10, LevelFromXp = function(xp) return xp end, WoodOrder = { "OakWood", "BirchWood", "DarkOakLogs", "MapleLogs", "FjordenBluwoodLogs" },
+    Woods = { OakWood = { MinLevel = 0, Health = 100 }, BirchWood = { MinLevel = 0, Health = 100 }, DarkOakLogs = { MinLevel = 5, Health = 150 },
+        MapleLogs = { MinLevel = 10, Health = 200 }, FjordenBluwoodLogs = { MinLevel = 15, Health = 300 } } }
+local need = { Oak = 0, Birch = 0, DarkOak = 3, Maple = 5, FjordenBluwood = 7 }
+local combat = { TreeRequiredLevel = function(sp) return need[sp] end,
+    WoodBySpecies = { Oak = "OakWood", Birch = "BirchWood", DarkOak = "DarkOakLogs", Maple = "MapleLogs", FjordenBluwood = "FjordenBluwoodLogs" } }
+local function wood(level, hind, mats) return autopilot.boatWood(build, combat, { Rafting = { Xp = level }, Materials = mats }, hind) end
+assert(wood(1, 10, { OakWood = 21, FjordenBluwoodLogs = 26, DarkOakLogs = 10 }) == "OakWood", "level 1: the yard refuses anything better")
+assert(wood(1, 10, { OakWood = 3, BirchWood = 12 }) == "BirchWood", "between equals what it has")
+assert(wood(20, 10, {}) == "FjordenBluwoodLogs", "strongest, chopped first")
+assert(wood(20, 5, {}) == "MapleLogs" and wood(20, 5, { FjordenBluwoodLogs = 10 }) == "FjordenBluwoodLogs", "too weak to chop it: only if owned")
+assert(autopilot.boatWood(build, combat, {}, 10) == nil, "profile not complete yet")
+dailies.slyMoon = false assert(due(worn, {}) == nil and due(worn, {}, {}) == nil, "nothing to sail for: no boat")
+autopilot.filler = "River Rafting" assert(due(worn, {}) == "boat", "voyages") autopilot.filler, dailies.slyMoon = "Field Raid", true
 g.boatRetryAt = os.clock() + 60 assert(due(worn, {}) == nil and due(worn, {}, {}) == nil, "a boat it couldn't build waits")
 assert(due({ Pieces = {} }, {}) == "armor", "broken armor doesn't wait for that") g.boatRetryAt = 0
 assert(due({ Pieces = {} }, boat, { FjordenBluwoodLogs = 10 }) == nil and g.note ~= nil, "no materials: says so and farms on")
+-- Low account in Copper armor: Steel first, then Mithril
+local copper = { Equipped = "CopperCowArmor", Pieces = { CopperCowArmor = { Durability = 189 } } }
+local function ladder(mats) mats.FjordenBluwoodLogs = 10 return due(copper, boat, mats) end
+g.hadMithril = nil
+assert(ladder({ Chitin = 9, PigIron = 3, GoldOre = 13, MithrilOre = 2 }) == nil, "Steel not affordable yet")
+assert(g.need.PigIron == 7 and g.need.CrazyCoal == 15 and not g.need.Chitin and not g.need.MithrilOre, "mines what Steel misses, not what Mithril would")
+assert(string.find(g.note, "7 Pig Iron", 1, true), "says so")
+assert(ladder({ Chitin = 9, PigIron = 10, CrazyCoal = 15 }) == "armor" and g.armorId == "SteelCowArmor" and #g.plan == 6 and not g.urgent, "Steel, after the raid")
+local steel = { Equipped = "SteelCowArmor", Pieces = { SteelCowArmor = { Durability = 900 }, CopperCowArmor = { Durability = 9 } } }
+copper = steel assert(ladder({ Chitin = 3 }) == nil, "then Mithril")
+assert(g.need.MithrilOre == 10 and g.need.GoldOre == 16 and g.need.CrazyCoal == 34 and g.need.PigIron == 6 and not g.need.GoldNugget, "all of it from ores")
+steel.Equipped = "CopperCowArmor" steel.Pieces.CopperCowArmor.Durability = 0
+assert(ladder({}) == "armor" and g.armorId == "SteelCowArmor" and #g.plan == 0 and g.urgent, "what it wore broke: puts on the one it has")
+-- Coating
+steel.Equipped = "SteelCowArmor"
+assert(ladder({ RyeGrain = 60 }) == nil, "no barley: no bread")
+assert(ladder({ RyeGrain = 60, BarleyGrain = 1 }) == "clad" and ladder({ Pumpernickel = 1 }) == "clad", "bakes or uses what is there")
+g.cladCost.SteelCowArmor = 4
+assert(ladder({ RyeGrain = 60, BarleyGrain = 1, Pumpernickel = 2 }) == nil and ladder({ RyeGrain = 60, BarleyGrain = 2, Pumpernickel = 2 }) == "clad", "only when it reaches the quoted price")
+steel.Pieces.SteelCowArmor.Cladding = 200 assert(ladder({ Pumpernickel = 9 }) == nil, "still coated")
+steel.Pieces.SteelCowArmor.Cladding = 100 assert(ladder({ Pumpernickel = 9 }) == "clad", "nearly worn off")
+steel.Pieces.SteelCowArmor.Bread = "Hardtack" assert(ladder({ Pumpernickel = 9 }) == nil, "the user's own bread stays")
+steel.Pieces.SteelCowArmor.Bread, steel.Pieces.SteelCowArmor.Cladding = nil, nil
+g.cladRetryAt = os.clock() + 60 assert(ladder({ Pumpernickel = 9 }) == nil, "waits after a failure") g.cladRetryAt = 0
 g.retryAt = os.clock() + 60 assert(due({ Pieces = {} }, boat) == nil, "waits after a failure")
 print("autopilot gear ok")
 """
@@ -251,9 +315,7 @@ autopilot.claim("caravan") autopilot.checkOwner() assert(autopilot.owner == nil,
 autopilot.claim("raid") fieldraid.lastStartTry = os.clock() autopilot.checkOwner() assert(autopilot.owner == "raid", "start pending")
 fieldraid.lastStartTry = -100 autopilot.checkOwner() assert(autopilot.owner == nil, "raid farm off")
 -- Order of what goes next
-autopilot.RAFTS, autopilot.raftFirst = "river rafting", true
-assert(autopilot.nextUp() == "river rafting", "rebirth too far off: a voyage before the next raid")
-autopilot.mine.running = true assert(autopilot.nextUp() == nil, "never cuts a mining cycle short") autopilot.mine.running = nil
+autopilot.lanternWait = true assert(autopilot.nextUp() == nil, "no voyage of its own while waiting for lanterns")
 autopilot.mine.due = true assert(autopilot.nextUp() == "resource farming")
 autopilot.DAILIES = "daily queue" autopilot.dailiesDue = true assert(autopilot.nextUp() == "daily queue", "before the farms")
 fieldraid.due = true assert(autopilot.nextUp() == "Blacksmith shift")
@@ -264,8 +326,11 @@ print("autopilot lock ok")
 """
 
 SETTINGS_STUB = """
-local autopilot = { filler = "Field Raid", caravans = true, smith = true, lanterns = true, dailies = true,
+local autopilot = { filler = "Field Raid", caravans = true, smith = true, lanterns = true, dailies = true, crates = true,
     SETTINGS_FILE = "s.json", saved = nil, applied = {} }
+autopilot.CLEARING, autopilot.noRaids = "Clearing 10 Grazing", false
+function autopilot.fillerNow() return autopilot.noRaids and autopilot.CLEARING or autopilot.filler end
+local dodge = {}
 local on = {} -- the hub's toggles
 local disk, notices = nil, 0
 local dailies = { enabled = false, paused = nil }
@@ -279,6 +344,7 @@ function dailies.setFlag(f, v)
     on[f] = v
     if f == "Toggle_AutoDismissRewards" then fieldraid.autoDismiss = v
     elseif f == "Toggle_AutoBake" then bake.enabled = v
+    elseif f == "Toggle_AutoDodge" then dodge.auto = v
     elseif f == "Toggle_LuckyCrates" then luckyCrates.enabled = v
     elseif f == "Toggle_Rafting_AutoLoop" then rafting.autoLoop = v
     elseif f == "Toggle_Dailies" then
@@ -301,7 +367,7 @@ dropdown("Dropdown_DailiesQueue", { ["Daily Gift"] = false, ["Fisherman Daily"] 
 function ui.setOption(f, label, v) ui.optionDropdowns[f].state[label] = v end
 local plr = { GetAttribute = function() return nil end }
 function rafting.onTeam() return false end
-local function resolveCowHubPath(x) return x end
+local hub = { accountPath = function(x) return x end }
 local function isfile() return disk ~= nil end
 local function readfile() return disk end
 local function writefile(_, v) disk = v end
@@ -333,6 +399,23 @@ disk["Dropdown_Gone|Old"] = { flag = "Dropdown_Gone", label = "Old", value = tru
 disk.Toggle_Gone = { flag = "Toggle_Gone", value = true }
 autopilot.saved, autopilot.applied = nil, {}
 autopilot.applySettings()
+-- Too few rebirths for raids: graze Clearing 10 with the dodge on, and nothing else until then
+autopilot.noRaids, autopilot.rush = true, true
+autopilot.applySettings()
+assert(on.Toggle_Farm and on.Toggle_Chomp and on.Toggle_MobAura and dodge.auto, "grazes and dodges")
+assert(not (on.Toggle_FieldRaidAuto or on.Toggle_CaravanAutofarm or on.Toggle_SmithShift or dailies.enabled), "only rebirths")
+autopilot.noRaids, autopilot.rush = false, false
+autopilot.applySettings()
+assert(on.Toggle_FieldRaidAuto and on.Toggle_CaravanAutofarm and dailies.enabled, "raids and the rest from then on")
+assert(not on.Toggle_Farm and not dodge.auto, "grazing over")
+-- Crates: collected but never opened
+assert(luckyCrates.enabled, "opens them by default")
+autopilot.crates = false
+autopilot.applySettings()
+assert(not luckyCrates.enabled and on.Toggle_SmithShift and dailies.enabled, "still farmed, not opened")
+autopilot.crates = true
+autopilot.applySettings()
+assert(luckyCrates.enabled)
 -- One option off hands only that part back
 autopilot.caravans = false
 autopilot.applySettings()
@@ -496,6 +579,13 @@ assert(run(gui("QuestModal", button("PrimaryAction", "Start quest"), button("Sec
 assert(run(gui("CowStartupUpdates", button("Continue", "Let's play"), button("Close", "x"))) == "Close", "update notes")
 assert(run(gui("SomethingNew", button("Join", "Join"), button("No", " Not now "))) == "No", "windows it doesn't know")
 assert(run(gui("SomethingNew", button("Buy", "Buy"), button("Close", "x"))) == "", "a plain close button could be any menu")
+local function raid(title)
+    local g = gui("NorthRiverFieldRaids", button("Accept", "Accept"), button("Close", "x"))
+    g.FindFirstChild = function() return title and { Text = title, IsA = function(_, c) return c == "TextLabel" end } end
+    return g
+end
+assert(run(raid("Back from the fields")) == "Close", "raid summary")
+assert(run(raid("Herd invitation")) == "" and run(raid("Field Raids")) == "" and run(raid("Blacksmith")) == "" and run(raid(nil)) == "", "the other raid windows stay")
 assert(run(gui("CowBotCheckUI", button("A", "Got it"))) == "", "never the human check")
 assert(run(gui("MenuLayer", button("A", "Dismiss")), gui("NPCDialogue", button("B", "Got it"))) == "", "menus and talks stay")
 farm.botCheckActive = true assert(run(gui("QuestModal", button("A", "Maybe later"))) == "", "nothing during a human check") farm.botCheckActive = nil
@@ -571,6 +661,62 @@ print("ground recovery ok")
 """
 
 
+DODGE_CHECKS = """
+local V = {}
+V.__index = function(v, k) if k == "Magnitude" then return math.sqrt(v.X ^ 2 + v.Y ^ 2 + v.Z ^ 2) end end
+local function vec(x, y, z) return setmetatable({ X = x, Y = y, Z = z }, V) end
+V.__sub = function(a, b) return vec(a.X - b.X, a.Y - b.Y, a.Z - b.Z) end
+local Vector3 = { new = vec, zero = vec(0, 0, 0) }
+local C = { __add = function(c, v) return nil end }
+local function at(x, y) return setmetatable({ Position = vec(x, y or 0, 0) }, C) end
+C.__add = function(c, v) return at(c.Position.X + v.X, c.Position.Y + v.Y) end
+local Enum = { Material = { Air = 0, Grass = 1 } }
+local farm = { on = true, isWaterAt = function(p) return p.X > 100 end } -- the river starts at x = 100
+local root = { CFrame = at(0), Anchored = false }
+local function getRootPos(r) return r.CFrame.Position end
+local char = { PivotTo = function() end }
+local charBaseParts = { { Name = "Torso", CanCollide = true } }
+local humanoid = { WalkSpeed = 26, FloorMaterial = 1, Move = function() end }
+local raft
+local plr = { GetAttribute = function() return raft end }
+local aerial = { height = 200 }
+local dodge = { BACK_LIMIT = 150, method = "Teleport Away (Surface)" }
+--DODGE
+local function start(from, to)
+    root.CFrame = from
+    dodge.isDodging, dodge.preDodgeCFrame, dodge.preDodgePos = true, from, from.Position
+    root.CFrame = to
+end
+local function x() return root.CFrame.Position.X end
+start(at(10), at(35)) dodge.goBack()
+assert(x() == 10 and not dodge.isDodging and dodge.preDodgeCFrame == nil, "back where it hopped from")
+-- No free spot: hidden underground, with "Teleport Away" picked
+start(at(10), at(10, -20)) dodge.isUnderground, dodge.lastSurfaceCFrame, root.Anchored = true, at(10), true
+charBaseParts[1].CanCollide = false
+dodge.goBack()
+assert(root.CFrame.Position.Y == 0.5 and not root.Anchored and not dodge.isUnderground and charBaseParts[1].CanCollide, "up again")
+-- The river
+dodge.keepDry(1, at(90).Position) root.CFrame = at(90) dodge.keepDry(2, root.CFrame.Position)
+start(at(110), at(120)) dodge.goBack() assert(x() == 90, "hit in the river: back to dry ground")
+root.CFrame = at(130) dodge.keepDry(3, root.CFrame.Position) assert(x() == 90, "a farming cow doesn't stay in the river")
+root.CFrame = at(130) raft = "t" dodge.keepDry(4, root.CFrame.Position) assert(x() == 130, "not off a raft") raft = nil
+farm.on = false dodge.keepDry(5, root.CFrame.Position) assert(x() == 130, "nor someone swimming by hand") farm.on = true
+dodge.method = "Run Away (Surface)"
+start(at(10), at(35)) dodge.goBack() assert(x() == 35, "ran: stays")
+start(at(90), at(110)) dodge.goBack() assert(x() == 90, "ran into the river: back")
+dodge.method = "Teleport Away (Surface)"
+start(at(10), at(-900)) dodge.goBack() assert(x() == -900, "taken elsewhere meanwhile: left there")
+aerial.active, aerial.preCFrame = true, at(20) root.CFrame = at(20, 200) dodge.stop()
+assert(x() == 20 and root.CFrame.Position.Y == 0 and not aerial.active, "switched off while hovering: down again, hover over")
+aerial.active, aerial.preCFrame = true, at(20) root.CFrame = at(900) dodge.stop() assert(x() == 900 and not aerial.active, "hover left behind")
+humanoid.WalkSpeed = 40 dodge.originalWalkSpeed = nil
+start(at(10), at(35)) dodge.goBack() assert(humanoid.WalkSpeed == 40, "a hop leaves the walking speed alone")
+dodge.originalWalkSpeed = 33 start(at(10), at(35)) dodge.goBack()
+assert(humanoid.WalkSpeed == 33 and dodge.originalWalkSpeed == nil, "running away gives it back")
+print("dodge back ok")
+"""
+
+
 def block(text, name):
     begin, end = f"-- {name} BEGIN", f"-- {name} END"
     if text.count(begin) != 1 or text.count(end) != 1:
@@ -588,6 +734,7 @@ def main():
             "dock": DOCK_CHECKS.replace("--DOCK", block(text, "RAFT DOCK")),
             "prompt": PROMPT_CHECKS.replace("--PROMPT", block(text, "PROMPT DISMISS")),
             "ground": GROUND_CHECKS.replace("--GROUND", block(text, "GROUND RECOVERY")),
+            "dodge": DODGE_CHECKS.replace("--DODGE", block(text, "DODGE BACK")),
             "quest": QUEST_CHECKS.replace("--QUEST", block(text, "DAILIES QUEST")),
             "gear": GEAR_STUB + block(text, "AUTOPILOT GEAR") + GEAR_CHECKS,
             "lock": LOCK_STUB + block(text, "AUTOPILOT LOCK") + LOCK_CHECKS,
