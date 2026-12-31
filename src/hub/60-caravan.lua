@@ -347,6 +347,17 @@ do
         return not (good and good.FoodKind)
     end
 
+    -- CARAVAN COAL BEGIN (scripts/test_autopilot.py runs this block with stubs)
+    -- Crazy Coal only once every other barrel is empty
+    function caravan.coalLast(barrels)
+        local rest = {}
+        for _, p in ipairs(barrels) do
+            if p:GetAttribute("Goods") ~= "CrazyCoal" then table.insert(rest, p) end
+        end
+        return #rest > 0 and rest or barrels
+    end
+    -- CARAVAN COAL END
+
     -- Open targets exactly as CaravanController shows them to the local player
     function caravan.scanTargets()
         local barrels, crates = {}, {}
@@ -366,7 +377,7 @@ do
                 end
             end
         end
-        caravan.barrels, caravan.crates = barrels, crates
+        caravan.barrels, caravan.crates = caravan.coalLast(barrels), crates
     end
 
     -- ---------- Server replies: ClientEvent("Caravan" | "KickEmote" | "GrazeResult", payload) ----------

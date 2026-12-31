@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the WOOD, FISHING, WOOD TURN, FISHING TURN, GRASS PICK, RAID CHEST, RAID WALK, AUTOPILOT RATE, AUTOPILOT MATH, MINE, GEAR, LOCK and SETTINGS blocks, the CARAVAN ROAD and LAND blocks, and the RAFT HOME,
+"""Runs the WOOD, WOOD LOGS, FISHING, WOOD TURN, FISHING TURN, GRASS PICK, RAID CHEST, RAID WALK, AUTOPILOT RATE, AUTOPILOT MATH, MINE, GEAR, LOCK and SETTINGS blocks, the CARAVAN ROAD, LAND and COAL blocks, and the RAFT HOME,
 RAFT DOCK, PROMPT DISMISS, GROUND RECOVERY and DAILIES QUEST blocks of the hub (src/hub) under the luau CLI.
 
 Usage: python3 scripts/test_autopilot.py
@@ -766,6 +766,61 @@ print("wood ok")
 """
 
 
+LOGS_CHECKS = """
+local clock, cow, lift, logs, bites, fights = 0, nil, 0, {}, {}, 0
+local os = { clock = function() return clock end }
+local task = { wait = function(t) clock += t or 0.02 end }
+local mt = {}
+local function V(x, y) return setmetatable({ X = x, Y = y, Magnitude = math.sqrt(x * x + y * y) }, mt) end
+mt.__sub = function(a, b) return V(a.X - b.X, a.Y - b.Y) end
+mt.__add = function(a, b) return V(a.X + b.X, a.Y + b.Y) end
+local Vector3, CFrame = { new = function(x, y) return V(x, y) end }, { new = function(v) return v end }
+local workspace, plr = {}, { GetAttribute = function() return 0.4 end }
+local game = { GetService = function() return { GetTagged = function() return logs end } end }
+local caravan = { root = function() return { Position = cow } end, flatDist = function(a, b) return math.abs(a.X - b.X) end,
+    teleport = function(to) cow = V(to.X, to.Y - 2.5 + lift) end }
+local autopilot = { wood = { DROP = 2.7, REACH = 7, GIVE_UP = 4, nextBite = 0, ateAt = 0 },
+    fightOff = function() fights -= 1 return fights >= 0 end }
+local chompEvent = { FireServer = function(_, id) bites[id] = (bites[id] or 0) + 1 end }
+local function Log(id, x, edible)
+    local log = { Position = V(x, 0), IsA = function() return true end }
+    log.GetAttribute = function(_, k) if k == "NodeId" then return id end end
+    log.IsDescendantOf = function() return not (edible and bites[id]) end
+    return log
+end
+--LOGS
+local function eat(height, list, fought)
+    clock, cow, lift, logs, bites, fights = 100, V(20, 0), height, list, {}, fought or 0
+    autopilot.wood.nextBite, autopilot.wood.ateAt = 0, 0
+    return autopilot.eatLogs({ pos = V(0, 0), fellAt = 97 }, function() return true end), clock - 100
+end
+local got, took = eat(4.6, { Log("a", 1, true), Log("b", 5, true) })
+assert(got == "mined" and bites.a == 1 and bites.b == 1 and took < 2, "flat ground: one bite each")
+got, took = eat(5.3, { Log("a", 1, true), Log("b", 5, true) })
+assert(got == "mined" and bites.a == 1 and bites.b == 1 and took < 2, "pushed up on a slope: still bitten")
+got, took = eat(4.6, { Log("a", 1, true), Log("b", 5, false) })
+assert(got == "mined" and bites.a == 1 and took < 6, "a log that can't be eaten doesn't hold up the others")
+got, took = eat(9, { Log("a", 1, true) })
+assert(got == "failed" and not bites.a and took < 5, "out of reach: given up")
+got = eat(4.6, { Log("a", 1, true) }, 60)
+assert(got == "mined" and bites.a == 1, "eaten after a long fight")
+print("logs ok")
+"""
+
+
+COAL_CHECKS = """
+local caravan = {}
+--COAL
+local function B(goods) return { goods = goods, GetAttribute = function(s) return s.goods end } end
+local coal, wool, dye = B("CrazyCoal"), B("Wool"), B("Dye")
+local list = caravan.coalLast({ coal, wool, dye })
+assert(#list == 2 and list[1] == wool and list[2] == dye, "everything else first")
+assert(caravan.coalLast({ coal })[1] == coal, "then the coal")
+assert(#caravan.coalLast({}) == 0, "empty caravan")
+print("coal ok")
+"""
+
+
 TURN_CHECKS = """
 local clock, spots, refuse, felled = 0, 1, false, 0
 local os = { clock = function() return clock end }
@@ -927,6 +982,8 @@ def main():
     runs = {"math": STUB + block(text, "AUTOPILOT MATH") + CHECKS,
             "mine": MINE_STUB + block(text, "AUTOPILOT MINE") + MINE_CHECKS,
             "wood": WOOD_CHECKS.replace("--WOOD", block(text, "WOOD")),
+            "logs": LOGS_CHECKS.replace("--LOGS", block(text, "WOOD LOGS")),
+            "coal": COAL_CHECKS.replace("--COAL", block(text, "CARAVAN COAL")),
             "fishing": FISHING_CHECKS.replace("--FISHING", block(text, "FISHING")),
             "turns": TURN_CHECKS.replace("--TURNS", block(text, "WOOD TURN") + "\n" + block(text, "FISHING TURN")),
             "grass": GRASS_CHECKS.replace("--GRASS", block(text, "GRASS PICK")),

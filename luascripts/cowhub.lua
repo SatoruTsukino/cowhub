@@ -1,5 +1,5 @@
 -- @file 00-boot.lua
--- Cow Hub [53e8bd9] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
+-- Cow Hub [6eb9022] | Rayfield Gen2 Autofarm, Manatite Farm, Raycast Grass Chomper, Auto-Fishing & Alive-Only Priority Mob Aura, Field Raid Autofarm & Anvil Shift
 -- Optimized for high framerates, zero-allocation math, memory safety, and executor stability.
 
 if not game:IsLoaded() then
@@ -141,7 +141,7 @@ do
 end
 
 local Window = Rayfield:CreateWindow({
-    Name = "Cow Hub [53e8bd9]",
+    Name = "Cow Hub [6eb9022]",
     Subtitle = "by Gemini & I",
     showIconOnly = true,
     theme = "rose",
@@ -15550,6 +15550,17 @@ do
         return not (good and good.FoodKind)
     end
 
+    -- CARAVAN COAL BEGIN (scripts/test_autopilot.py runs this block with stubs)
+    -- Crazy Coal only once every other barrel is empty
+    function caravan.coalLast(barrels)
+        local rest = {}
+        for _, p in ipairs(barrels) do
+            if p:GetAttribute("Goods") ~= "CrazyCoal" then table.insert(rest, p) end
+        end
+        return #rest > 0 and rest or barrels
+    end
+    -- CARAVAN COAL END
+
     -- Open targets exactly as CaravanController shows them to the local player
     function caravan.scanTargets()
         local barrels, crates = {}, {}
@@ -15569,7 +15580,7 @@ do
                 end
             end
         end
-        caravan.barrels, caravan.crates = barrels, crates
+        caravan.barrels, caravan.crates = caravan.coalLast(barrels), crates
     end
 
     -- ---------- Server replies: ClientEvent("Caravan" | "KickEmote" | "GrazeResult", payload) ----------
@@ -18064,6 +18075,8 @@ autopilot.wood = {
     CYCLE = 180,         -- one turn at the trees per resource cycle
     NEAR = 100,          -- the next tree is kicked down while the last one falls, if it is this close to it
     DROP = 2.7,          -- the logs are there 2.1 s after the tree starts to fall, all at once (KickCombat.FallSeconds)
+    REACH = 7,           -- studs from the middle of the cow to a log; the game itself bites up to 9
+    GIVE_UP = 4,         -- seconds at one log before the next one gets its turn
     kickId = 0, nextBite = 0, ateAt = 0,
 }
 
@@ -18170,14 +18183,16 @@ function autopilot.fellTree(t, go)
     return "felled"
 end
 
+-- WOOD LOGS BEGIN (scripts/test_autopilot.py runs this block with stubs)
 -- Eats the logs around a felled tree until none is left. Returns "mined", "failed" or "stop"
 function autopilot.eatLogs(t, go)
-    local w, tried, t0, last, movedAt = autopilot.wood, {}, os.clock(), 0, 0
+    local w, since, t0, last, movedAt = autopilot.wood, {}, os.clock(), 0, 0
     local chew = (tonumber(plr:GetAttribute("ChewCooldown")) or 0.7) + 0.02
     while os.clock() - t0 < 30 do
         if not go() then return "stop" end
         if autopilot.fightOff() then
             last = os.clock()
+            table.clear(since) -- the fight is not the log's fault
             task.wait(0.1)
             continue
         end
@@ -18185,18 +18200,19 @@ function autopilot.eatLogs(t, go)
         local r, now, log, logD = caravan.root(), os.clock(), nil, math.huge
         for _, part in ipairs(game:GetService("CollectionService"):GetTagged("CowWoodTarget")) do
             if part:IsA("BasePart") and part:IsDescendantOf(workspace) and part:GetAttribute("Available") ~= false
-                and r and (tried[part] or 0) < 6 and caravan.flatDist(part.Position, t.pos) < 45 then
+                and r and now - (since[part] or now) < w.GIVE_UP and caravan.flatDist(part.Position, t.pos) < 45 then
                 local d = caravan.flatDist(part.Position, r.Position)
                 if d < logD then log, logD = part, d end
             end
         end
         if log then
             last = now
-            if (r.Position - log.Position).Magnitude > 5 then
+            since[log] = since[log] or now
+            -- On a slope the ground pushes the cow up to 5.3 above a thin log
+            if logD > 2 or (r.Position - log.Position).Magnitude > w.REACH then
                 caravan.teleport(CFrame.new(log.Position + Vector3.new(0, 2.5, 0)))
                 movedAt = now
             elseif now >= w.nextBite and now - movedAt >= 0.1 then -- the server has to see the cow at the log first
-                tried[log] = (tried[log] or 0) + 1
                 w.nextBite = now + chew
                 chompEvent:FireServer(log:GetAttribute("NodeId"))
                 while log:IsDescendantOf(workspace) and os.clock() < w.nextBite do task.wait() end
@@ -18209,6 +18225,7 @@ function autopilot.eatLogs(t, go)
     end
     return w.ateAt > t.fellAt and "mined" or "failed"
 end
+-- WOOD LOGS END
 
 -- WOOD TURN BEGIN (scripts/test_autopilot.py runs this block with stubs)
 -- One turn at the trees. Returns false when the whole pass has to end.

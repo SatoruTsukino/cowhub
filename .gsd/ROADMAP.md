@@ -78,6 +78,7 @@ updated: 2026-11-03T00:00:00Z
 - [x] Plan 7.10: Graze the nearest ripe grass
 - [x] Plan 7.11: One raid for all the upgrades
 - [x] Plan 7.12: Deeper into the raid, faster
+- [x] Plan 7.13: Logs on hills, caravan coal last
 
 ### Phase 8: Maintainability
 **Status:** ✅ Complete
